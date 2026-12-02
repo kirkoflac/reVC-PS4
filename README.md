@@ -1,5 +1,11 @@
 <img src="https://github.com/mrxenginner/reVC/blob/miami/res/images/logo_1024.png?raw=true" alt="reVC logo" width="200">
 
+## PS4
+
+This fork builds reVC as **PS4 homebrew** (OpenOrbis toolchain, Piglet GLES 2.0,
+OpenAL on the PS4's audio out). See [ps4/README.md](ps4/README.md) for
+installing it, the files it needs from your PC copy of the game, and building.
+
 ## Intro
 
 In this repository you'll find the fully reversed source code for GTA VC ([miami](https://github.com/mrxenginner/reVC/tree/miami/) branch).

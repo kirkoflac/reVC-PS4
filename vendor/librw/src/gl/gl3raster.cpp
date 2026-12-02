@@ -96,6 +96,21 @@ initLevelTracking(Raster *raster, Gl3Raster *natras)
 	natras->npot = !isPow2(raster->width) || !isPow2(raster->height);
 }
 
+// GLES 2.0 without GL_OES_texture_npot: a texture whose size isn't a power of
+// two is only complete with CLAMP_TO_EDGE (GL's default is REPEAT). For the
+// bound texture, right after it is made.
+static void
+npotDefaults(Gl3Raster *natras)
+{
+#ifdef LIBRW_PS4
+	if(natras->npot && !gl3Caps.npotSupported){
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	}
+#endif
+}
+
 // after level <level> was uploaded
 static void
 levelUploaded(Raster *raster, Gl3Raster *natras, int32 level)
@@ -181,6 +196,7 @@ rasterCreateTexture(Raster *raster)
 	glTexImage2D(GL_TEXTURE_2D, 0, texInternalFormat(natras),
 	             raster->width, raster->height,
 	             0, natras->format, natras->type, nil);
+	npotDefaults(natras);
 	// TODO: allocate other levels...probably
 #ifndef LIBRW_PS4
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, natras->numLevels-1);
@@ -260,6 +276,7 @@ rasterCreateCameraTexture(Raster *raster)
 	glTexImage2D(GL_TEXTURE_2D, 0, texInternalFormat(natras),
 	             raster->width, raster->height,
 	             0, natras->format, natras->type, nil);
+	npotDefaults(natras);
 	natras->filterMode = 0;
 	natras->addressU = 0;
 	natras->addressV = 0;
@@ -407,6 +424,7 @@ allocateDXT(Raster *raster, int32 dxt, int32 numLevels, bool32 hasAlpha)
 #ifndef LIBRW_PS4
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, natras->numLevels-1);
 #endif
+	npotDefaults(natras);
 	natras->filterMode = 0;
 	natras->addressU = 0;
 	natras->addressV = 0;
@@ -583,8 +601,15 @@ assert(natras->format == GL_RGBA);
 	case Raster::CAMERA:
 		if(lockMode & Raster::PRIVATELOCK_WRITE)
 			assert(0 && "can't lock framebuffer for writing");
+#ifdef LIBRW_PS4
+		// the screen (main FBO) is always this size; presentWidth is reset
+		// at every showRaster
+		raster->width = glGlobals.winWidth;
+		raster->height = glGlobals.winHeight;
+#else
 		raster->width = glGlobals.presentWidth;
 		raster->height = glGlobals.presentHeight;
+#endif
 		raster->stride = raster->width*natras->bpp;
 		assert(natras->bpp == 3);
 		allocSz = raster->height*raster->stride;
@@ -595,7 +620,6 @@ assert(natras->format == GL_RGBA);
 		{
 			// GLES 2.0: read RGBA (the one format always allowed) from the
 			// main FBO, then pack to RGB in place
-			uint32 prevfb = glGlobals.mainFbo;
 			bindFramebuffer(0);
 			uint8 *rgba = (uint8*)rwMalloc(raster->width*raster->height*4, MEMDUR_FUNCTION | ID_DRIVER);
 			glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -606,7 +630,6 @@ assert(natras->format == GL_RGBA);
 				px[p*3+2] = rgba[p*4+2];
 			}
 			rwFree(rgba);
-			(void)prevfb;
 		}
 #else
 		glReadBuffer(GL_BACK);

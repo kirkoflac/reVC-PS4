@@ -1,0 +1,144 @@
+# reVC for PS4
+
+reVC (the reverse-engineered GTA Vice City) as PS4 homebrew, built with the
+[OpenOrbis toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain).
+It renders with librw's OpenGL backend on Sony's own GLES 2.0 driver (Piglet),
+plays sound through OpenAL Soft on the PS4's audio out, and reads the game's
+data from **your own copy of GTA Vice City for PC**.
+
+**No game data is included.** The PKG only has the program and reVC's own
+extra files (the PlayStation button icons, the updated texts...).
+
+> **Status:** built and packaged, not yet run on a console. Everything
+> PS4-specific follows what's been proven on hardware by other PS4 homebrew
+> (ioQuake3-PS4, OpenOrbis' samples, reVC-PS3's streaming), but expect bugs.
+> If something goes wrong, the log says what happened (see below).
+
+## What you need
+
+- A PS4 that runs homebrew (GoldHEN).
+- GTA Vice City for PC (any 1.0/1.1 copy, e.g. Steam).
+- `libSceShaccVSH.sprx`: Piglet's shader compiler. The retail firmware doesn't
+  have it; it's the same file RetroArch for PS4 needs (from a 4.74 devkit
+  firmware). It can't be included here.
+
+## Installing
+
+1. Install `IV0000-REVC00001_00-REVCPS4000000000.pkg` (GoldHEN's package
+   installer, or Debug Settings > Game > Package Installer). It's **reVC** on
+   the home screen.
+2. Copy, from your GTA Vice City installation, these folders into
+   **`/data/reVC`** on the PS4 (with an FTP client and GoldHEN's FTP server):
+
+   | Folder   | What                                                  |
+   |----------|-------------------------------------------------------|
+   | `anim`   | animations                                            |
+   | `audio`  | sound effects and the radio stations (big)            |
+   | `data`   | the game's data and `main.scm`                        |
+   | `models` | `gta3.img`, `gta3.dir` and the other models/textures  |
+   | `txd`    | the loading screens                                   |
+   | `text`   | optional (reVC's texts come in the PKG)               |
+   | `mp3`    | optional: your own music for the MP3 player station   |
+
+   The `movies` and `mss` folders aren't needed. Letter case doesn't matter.
+   A folder `reVC` at the top of a USB drive (`/mnt/usb0/reVC`) works too.
+3. Copy `libSceShaccVSH.sprx` to **`/data/reVC/modules/`** (or to
+   `/data/self/system/common/lib/`, where other homebrew looks for it).
+4. Start reVC.
+
+If the files or the shader compiler aren't found, reVC shows what's missing
+and where it looked instead of starting: copy them and press **Cross** to
+check again (a USB drive plugged in afterwards is noticed by itself), or
+**Circle** to quit.
+
+## Controls
+
+The PS2 layout (reVC's default gamepad setup):
+
+| Button        | On foot                          | In a vehicle                 |
+|---------------|----------------------------------|------------------------------|
+| Left stick    | move                             | steer                        |
+| Right stick   | camera                           | camera                       |
+| Cross         | sprint                           | accelerate                   |
+| Square        | jump                             | brake / reverse              |
+| Circle        | attack                           | fire                         |
+| Triangle      | enter a vehicle                  | exit                         |
+| R1            | target                           | handbrake                    |
+| L1            | answer the phone                 | change radio station         |
+| L2 / R2       | previous / next weapon           | look left / right            |
+| L3            | crouch                           | horn                         |
+| R3            | look behind                      | sub-missions (taxi, police…) |
+| D-pad         | walk (as the left stick), menus  |                              |
+| Touch pad     | change camera view (SELECT)      |                              |
+| OPTIONS       | pause menu                       |                              |
+
+Everything can be changed in *Options > Controls*, and the button icons
+are the DualShock 4's (*Controller Type*).
+
+## Files
+
+Everything is in the game folder (`/data/reVC`, or the USB drive's):
+
+- `revc.log` — the log of the last run (`revc.old.log`: the one before).
+  It's always in `/data/reVC`. Please send it with any report. An empty
+  `/data/reVC/nolog.txt` turns it off.
+- `userfiles/` — the saves (`GTAVCsf*.b`) and the settings.
+- `reVC.ini` — reVC's settings.
+
+## Building
+
+On Linux, with clang and lld (LLVM 18 or newer), the .NET runtime (any version)
+and the OpenOrbis toolchain (v0.5.4):
+
+```sh
+export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
+make -C ps4 -j$(nproc)          # -> ps4/IV0000-REVC00001_00-REVCPS4000000000.pkg
+make -C ps4 DEBUG=1             # -O0 -g, asserts
+make -C ps4 clean
+```
+
+PkgTool runs from the toolchain's framework-dependent build
+(`bin/windows/PkgTool.Core.dll`) on whatever .NET is installed, because the
+self-contained Linux build needs OpenSSL 1.x.
+
+### How the port works
+
+- **`src/skel/ps4/`** — the platform layer:
+  - `ps4.cpp`: start-up and the main loop (from the SDL2 skeleton). The game
+    runs on a thread with an 8 MB stack.
+  - `ps4_gl.cpp`: Piglet: loads `libScePigletv2VSH` and `libSceShaccVSH`,
+    `scePigletSetConfigurationVSH`, EGL at 1920x1080. glad gets the GL
+    functions through wrappers (`ps4_glprocs.inc`, generated by
+    `tools/mkglwrap.py`).
+  - `ps4_fs.cpp`: finds the game folder; the path functions are wrapped at
+    link time (`ld --wrap`) to keep the working directory in the process.
+  - `ps4_ui.cpp`: the set-up and error screens (drawn on the CPU, shown with
+    the firmware's precompiled texture shader, so they work without the
+    shader compiler).
+  - `ps4_input.cpp` (DualShock 4), `ps4_cdstream.cpp` (the `.img` reader
+    thread), `ps4_mem.c` (the heap: a flexible-memory mspace), `ps4_log.cpp`.
+- **librw** (`vendor/librw/src/gl`, `LIBRW_PS4`): the PS4 device; the screen is
+  an FBO with a depth renderbuffer (Piglet's EGL has no depth buffer) drawn to
+  the default framebuffer at each frame; GLES 2.0 fixes (unsized texture
+  formats, complete mip chains only, NPOT textures clamped, separate depth and
+  stencil attachments, the bone count from `GL_MAX_VERTEX_UNIFORM_VECTORS`).
+- **OpenAL Soft 1.23.1** (`vendor/openal-soft-src`) with a `sceAudioOut`
+  backend (`alc/backends/ps4.cpp`); MP3 and the radio's ADF decoded with
+  [minimp3](https://github.com/lieff/minimp3) (`src/audio/oal/stream.cpp`).
+- `src/core/config.h` (`__PS4__`): gamepad-only frontend, no `txd.img` (GLES 2.0
+  can't read every mip level back to write it), no signal-based streaming.
+
+## Credits
+
+- The re3 team for reVC, and aap for librw.
+- The OpenOrbis team for the toolchain and the Piglet sample.
+- ioQuake3-PS4, whose hardware notes (Piglet's configuration, the EGL window,
+  the pad buffer, the heap) this port relies on.
+- reVC-PS3 (stingziz0u), for the streaming reader thread and the MP3/ADF
+  decoder design.
+- Chris Robinson and contributors for OpenAL Soft, lieff for minimp3.
+- The start-up screen uses Noto Sans (SIL Open Font License 1.1).
+
+Grand Theft Auto: Vice City is © Rockstar Games / Take-Two Interactive. This
+project is not affiliated with or endorsed by Rockstar Games, Take-Two
+Interactive or Sony Interactive Entertainment.
