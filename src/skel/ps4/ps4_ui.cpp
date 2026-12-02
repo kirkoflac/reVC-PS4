@@ -441,8 +441,9 @@ SystemDialog(const char *msg)
 	PS4_Log("[ui] system dialog: %s", msg);
 	// as OpenOrbis' dialogs sample: the message dialog module, then the
 	// common dialog library, before sceMsgDialogInitialize
-	int r1 = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
-	int r2 = sceCommonDialogInitialize();
+	// once per process (again: 0x80B80002, already initialised)
+	static int r1 = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
+	static int r2 = sceCommonDialogInitialize();
 	int r3 = sceMsgDialogInitialize();
 	PS4_Log("[ui] dialog modules: 0x%08x 0x%08x 0x%08x", (unsigned)r1, (unsigned)r2, (unsigned)r3);
 
