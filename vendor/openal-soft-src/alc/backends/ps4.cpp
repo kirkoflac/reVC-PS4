@@ -30,6 +30,7 @@ int32_t sceAudioOutOpen(int32_t userId, int32_t type, int32_t index, uint32_t le
 int32_t sceAudioOutOutput(int32_t handle, const void *ptr);
 int32_t sceAudioOutClose(int32_t handle);
 int32_t sceUserServiceGetInitialUser(int32_t *userId);
+void PS4_Log(const char *fmt, ...);	/* reVC's log (src/skel/ps4) */
 }
 
 namespace {
@@ -46,6 +47,7 @@ constexpr int32_t kAlreadyInit{static_cast<int32_t>(0x8026000E)};
 int32_t OpenPort()
 {
     int32_t ret{sceAudioOutInit()};
+    PS4_Log("[audio] sceAudioOutInit: 0x%08x", static_cast<uint32_t>(ret));
     if(ret < 0 && ret != kAlreadyInit)
         WARN("sceAudioOutInit failed: 0x%08x\n", static_cast<uint32_t>(ret));
 
@@ -57,11 +59,13 @@ int32_t OpenPort()
     {
         int32_t handle{sceAudioOutOpen(user, kPortMain, 0, kGranularity, kFrequency,
             kParamFloatStereo)};
+        PS4_Log("[audio] sceAudioOutOpen(user %d): 0x%08x", user, static_cast<uint32_t>(handle));
         if(handle >= 0) return handle;
         WARN("sceAudioOutOpen(user %d) failed: 0x%08x\n", user, static_cast<uint32_t>(handle));
     }
     int32_t handle{sceAudioOutOpen(0xFF, kPortMain, 0, kGranularity, kFrequency,
         kParamFloatStereo)};
+    PS4_Log("[audio] sceAudioOutOpen(0xFF): 0x%08x", static_cast<uint32_t>(handle));
     if(handle < 0)
         ERR("sceAudioOutOpen(0xFF) failed: 0x%08x\n", static_cast<uint32_t>(handle));
     return handle;
@@ -163,6 +167,7 @@ void PS4Backend::start()
      * default thread stack is small */
     pthread_attr_setstacksize(&attr, 512*1024);
     int ret{pthread_create(&mThread, &attr, &PS4Backend::mixerProc, this)};
+    PS4_Log("[audio] mixer thread: %d", ret);
     pthread_attr_destroy(&attr);
     if(ret != 0)
     {

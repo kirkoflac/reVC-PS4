@@ -11,6 +11,7 @@ long _dwOperatingSystemVersion;
 #include <locale.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -755,6 +756,8 @@ main(int argc, char *argv[])
 		PS4_MemFree(&d, &f);
 		PS4_Log("[mem] free for the system: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
 	}
+	// OpenAL's warnings too (stderr, in the log)
+	setenv("ALSOFT_LOGLEVEL", "2", 0);
 	LogParamSfo();
 	// can the PKG's own files be read? (on hardware param.sfo couldn't, and
 	// the bundled TEXT wasn't found)

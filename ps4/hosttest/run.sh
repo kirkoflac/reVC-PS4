@@ -23,10 +23,11 @@ if [ "$GAME" != none ]; then
 fi
 cat > "$D/alsoft.conf" <<EOF
 [general]
-drivers = wave
+drivers = ${HOST_AL_DRIVER:-wave}
 [wave]
 file = $D/sound.wav
 EOF
 cd "$D/reVC"
+[ -n "$HOST_AUDIO_MARKER" ] && echo crashed > "$D/reVC/audio_start_crashed.txt"
 exec env ALSOFT_CONF="$D/alsoft.conf" SDL_VIDEODRIVER=offscreen HOST_SHOTDIR="$HERE/build/shots" \
 	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 "$@" "$HERE/build/revc-host"

@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef __PS4__
+#include "ps4_platform.h"
+#endif
 #include "platform.h"
 
 #include "Game.h"
@@ -321,17 +324,30 @@ void CGame::ShutdownRenderWare(void)
 
 bool CGame::InitialiseOnceAfterRW(void)
 {
+#ifdef __PS4__
+#define STEP(x) PS4_Log("[start]   " x)
+#else
+#define STEP(x)
+#endif
 	TheText.Load();
+	STEP("CTimer");
 	CTimer::Initialise();
+	STEP("CTempColModels");
 	CTempColModels::Initialise();
+	STEP("handling");
 	mod_HandlingManager.Initialise();
+	STEP("surface table");
 	CSurfaceTable::Initialise("DATA\\SURFACE.DAT");
+	STEP("ped stats");
 	CPedStats::Initialise();
+	STEP("time cycle");
 	CTimeCycle::Initialise();
+	STEP("audio");
 #ifdef GTA_PS2
 	LoadingScreen("Loading the Game", "Initialising audio", GetRandomSplashScreen());
 #endif
 	DMAudio.Initialise();
+	STEP("audio done");
 
 #ifndef GTA_PS2
 #ifdef EXTERNAL_3D_SOUND

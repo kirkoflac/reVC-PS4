@@ -28,6 +28,40 @@
 
 #include "common.h"
 #include "crossplatform.h"
+#ifdef __PS4__
+#include "ps4_platform.h"
+// each audio start-up step in the log; a marker file while the device is
+// being opened: when a start crashed there, the next one goes on without
+// sound instead of crashing again
+#define AUDLOG(...) PS4_Log(__VA_ARGS__)
+#define AUDIO_CRASH_MARKER PS4_DATA_DIR "/audio_start_crashed.txt"
+static void AudioMarker(bool set)
+{
+	if(set){
+		FILE *f = fopen(AUDIO_CRASH_MARKER, "wb");
+		if(f){
+			fputs("reVC crashed while starting the audio: the next start goes on without sound. Delete this file to try the audio again.\n", f);
+			fclose(f);
+		}
+	}else
+		remove(AUDIO_CRASH_MARKER);
+}
+static bool s_audioSkipped;	// this start goes on without sound (the marker stays)
+static bool AudioMarkerSet(void)
+{
+	FILE *f = fopen(AUDIO_CRASH_MARKER, "rb");
+	if(f == NULL)
+		return false;
+	fclose(f);
+	return true;
+}
+#else
+#define AUDLOG(...)
+#define AUDIO_CRASH_MARKER ""
+static bool s_audioSkipped;
+static void AudioMarker(bool) {}
+static bool AudioMarkerSet(void) { return false; }
+#endif
 
 #include "sampman.h"
 
@@ -851,18 +885,45 @@ cSampleManager::Initialise(void)
 						0,
 						};
 		
-		ALDevice  = alcOpenDevice(providers[index].id);
-		ASSERT(ALDevice != NULL);
-		
-		ALContext = alcCreateContext(ALDevice, attr);
-		ASSERT(ALContext != NULL);
-		
-		alcMakeContextCurrent(ALContext);
-	
-		const char* ext=(const char*)alGetString(AL_EXTENSIONS);
-		if ( strstr(ext,"AL_SOFT_loop_points")==NULL )
+		if ( AudioMarkerSet() )
 		{
-			ASSERT(strstr(ext, "AL_SOFT_loop_points") != NULL);
+			AUDLOG("[audio] the last start crashed while starting the audio (%s): going on without sound",
+				AUDIO_CRASH_MARKER);
+			s_audioSkipped = true;
+			ALDevice = NULL;
+		}
+		else
+		{
+			AudioMarker(true);
+			AUDLOG("[audio] alcOpenDevice(%s)", providers[index].id ? providers[index].id : "default");
+			ALDevice  = alcOpenDevice(providers[index].id);
+		}
+		// no device (no audio port...): no sound, not a crash (alGetString
+		// would give NULL below)
+		if ( ALDevice == NULL )
+		{
+			AUDLOG("[audio] no audio device: going on without sound");
+			Terminate();
+			return FALSE;
+		}
+
+		AUDLOG("[audio] alcCreateContext");
+		ALContext = alcCreateContext(ALDevice, attr);
+		if ( ALContext == NULL )
+		{
+			AUDLOG("[audio] alcCreateContext failed (0x%x): going on without sound", alcGetError(ALDevice));
+			Terminate();
+			return FALSE;
+		}
+
+		alcMakeContextCurrent(ALContext);
+
+		const char* ext=(const char*)alGetString(AL_EXTENSIONS);
+		AUDLOG("[audio] OpenAL: %s", ext ? "context ready" : "no extensions string");
+		if ( ext == NULL || strstr(ext,"AL_SOFT_loop_points")==NULL )
+		{
+			ASSERT(ext != NULL && strstr(ext, "AL_SOFT_loop_points") != NULL);
+			AUDLOG("[audio] OpenAL lacks AL_SOFT_loop_points: going on without sound");
 			Terminate();
 			return FALSE;
 		}
@@ -894,6 +955,7 @@ cSampleManager::Initialise(void)
 			alSourcef(ALStreamSources[i][1], AL_GAIN, 1.0f);
 		} 
 		
+		AUDLOG("[audio] channels");
 		CChannel::InitChannels();
 
 		for ( int32 i = 0; i < MAXCHANNELS; i++ )
@@ -955,6 +1017,7 @@ cSampleManager::Initialise(void)
 	}
 #endif
 
+	AUDLOG("[audio] sample banks");
 	{
 		if ( !InitialiseSampleBanks() )
 		{
@@ -987,6 +1050,7 @@ cSampleManager::Initialise(void)
 #endif
 
 		LoadSampleBank(SFX_BANK_0);
+		AUDLOG("[audio] sample bank 0 loaded");
 	}
 	
 	{
@@ -1001,6 +1065,8 @@ cSampleManager::Initialise(void)
 
 	{
 		_bSampmanInitialised = TRUE;
+		AudioMarker(false);
+		AUDLOG("[audio] started");
 		
 		if ( defaultProvider >= 0 && defaultProvider < m_nNumberOfProviders )
 		{
@@ -1079,6 +1145,10 @@ cSampleManager::Initialise(void)
 void
 cSampleManager::Terminate(void)
 {
+	// a clean stop (or a start that failed without crashing): no marker
+	if ( !s_audioSkipped )
+		AudioMarker(false);
+
 	for (int32 i = 0; i < MAX_STREAMS; i++)
 		aStream[i]->Close();
 
