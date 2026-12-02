@@ -56,6 +56,7 @@ int32_t sceSystemServiceLoadExec(const char *path, const char *args[])
 int32_t sceUserServiceInitialize(void *) { return 0; }
 int32_t sceUserServiceGetInitialUser(int32_t *user) { *user = 1000; return 0; }
 int32_t sceSysmoduleLoadModule(enum OrbisSysModule) { return 0; }
+uint32_t sceSysmoduleLoadModuleInternal(enum OrbisSysModuleInternal) { return 0; }
 
 // pad
 int32_t scePadInit(void) { return 0; }

@@ -108,6 +108,25 @@ SaveShot(long frame)
 }
 
 extern "C" void
+PS4GL_ReleaseCurrent(void)
+{
+	if(s_ctx){
+		int r = SDL_GL_MakeCurrent(s_window, NULL);
+		PS4_Log("[gl] context released: %d", r);
+	}
+}
+
+extern "C" int
+PS4GL_MakeCurrent(void)
+{
+	if(!s_ctx)
+		return 0;
+	int r = SDL_GL_MakeCurrent(s_window, s_ctx);
+	PS4_Log("[gl] context made current on this thread: %d", r);
+	return r == 0;
+}
+
+extern "C" void
 PS4GL_SwapBuffers(void)
 {
 	s_frame++;

@@ -439,18 +439,18 @@ static void
 SystemDialog(const char *msg)
 {
 	PS4_Log("[ui] system dialog: %s", msg);
-	// as OpenOrbis' dialogs sample: the message dialog module, then the
-	// common dialog library, before sceMsgDialogInitialize
-	// once per process (again: 0x80B80002, already initialised)
-	// each step logged on its own: the log shows which one a crash is in
-	static bool loaded;
+	// ioQuake3-PS4's sequence (hardware verified): the common dialog
+	// module, then sceMsgDialogInitialize. On hardware, the earlier
+	// sceSysmoduleLoadModule(MESSAGE_DIALOG) + sceCommonDialogInitialize
+	// crashed (CE-34878-0); sceCommonDialogInitialize is only a retry, when
+	// the dialog says it isn't initialised (shadPS4 wants it).
+	// Each step logged on its own: the log shows which one a crash is in.
+	static bool loaded, commonInit;
 	if(!loaded){
 		loaded = true;
-		PS4_Log("[ui] sceSysmoduleLoadModule(MESSAGE_DIALOG)...");
-		int r1 = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
-		PS4_Log("[ui]   0x%08x; sceCommonDialogInitialize...", (unsigned)r1);
-		int r2 = sceCommonDialogInitialize();
-		PS4_Log("[ui]   0x%08x", (unsigned)r2);
+		PS4_Log("[ui] sceSysmoduleLoadModuleInternal(COMMON_DIALOG)...");
+		int r1 = (int)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_COMMON_DIALOG);
+		PS4_Log("[ui]   0x%08x", (unsigned)r1);
 	}
 	PS4_Log("[ui] sceMsgDialogInitialize...");
 	int r3 = sceMsgDialogInitialize();
@@ -471,6 +471,16 @@ SystemDialog(const char *msg)
 
 	int r4 = sceMsgDialogOpen(&param);
 	PS4_Log("[ui] sceMsgDialogOpen: 0x%08x", (unsigned)r4);
+	if(r4 != 0 && !commonInit){
+		commonInit = true;
+		PS4_Log("[ui] sceCommonDialogInitialize...");
+		int r2 = sceCommonDialogInitialize();
+		PS4_Log("[ui]   0x%08x; sceMsgDialogInitialize...", (unsigned)r2);
+		r3 = sceMsgDialogInitialize();
+		PS4_Log("[ui]   0x%08x", (unsigned)r3);
+		r4 = sceMsgDialogOpen(&param);
+		PS4_Log("[ui] sceMsgDialogOpen: 0x%08x", (unsigned)r4);
+	}
 	if(r4 == 0){
 		while(sceMsgDialogUpdateStatus() != ORBIS_COMMON_DIALOG_STATUS_FINISHED)
 			sceKernelUsleep(16000);

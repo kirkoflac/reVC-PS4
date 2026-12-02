@@ -54,6 +54,8 @@ void PS4_MakeDirs(const char *path);
 // ps4_gl.cpp (and ps4_glfw.h for librw)
 int PS4GL_Init(int *width, int *height);
 void PS4GL_SwapBuffers(void);
+void PS4GL_ReleaseCurrent(void);
+int PS4GL_MakeCurrent(void);
 int PS4GL_HaveShaderCompiler(void);
 void *PS4GL_GetProcAddress(const char *name);
 void PS4GL_ShaderError(const char *what, const char *log);

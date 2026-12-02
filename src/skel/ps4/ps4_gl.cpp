@@ -96,12 +96,12 @@ PS4GL_Init(int *width, int *height)
 	cfg.size = sizeof(cfg);
 	cfg.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
 	cfg.processOrder = 1;
-	// RetroArch's values (gfx/drivers_context/orbis_ctx.c, runs on hardware)
-	cfg.systemSharedMemorySize = 0x1000000;
-	cfg.videoSharedMemorySize = 0x3000000;
-	cfg.maxMappedFlexibleMemory = 0xFFFFFFFF;
-	cfg.drawCommandBufferSize = 0x100000;
-	cfg.lcueResourceBufferSize = 0x1000000;
+	// ioQuake3-PS4's values (a 3D game on hardware: room for textures)
+	cfg.systemSharedMemorySize = 250ULL*1024*1024;
+	cfg.videoSharedMemorySize = 512ULL*1024*1024;
+	cfg.maxMappedFlexibleMemory = 170ULL*1024*1024;
+	cfg.drawCommandBufferSize = 1*1024*1024;
+	cfg.lcueResourceBufferSize = 1*1024*1024;
 	cfg.dbgPosCmd_0x40 = s_width;
 	cfg.dbgPosCmd_0x44 = s_height;
 	cfg.dbgPosCmd_0x48 = 0;
@@ -179,6 +179,27 @@ PS4GL_Init(int *width, int *height)
 	if(height) *height = s_height;
 	s_initOk = true;
 	return 1;
+}
+
+// The context is made on the main thread (as ioQuake3-PS4 and RetroArch do),
+// then handed to the game thread.
+extern "C" void
+PS4GL_ReleaseCurrent(void)
+{
+	if(s_display != EGL_NO_DISPLAY){
+		EGLBoolean ok = eglMakeCurrent(s_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		PS4_Log("[gl] context released: %s (0x%X)", ok ? "ok" : "FAILED", eglGetError());
+	}
+}
+
+extern "C" int
+PS4GL_MakeCurrent(void)
+{
+	if(s_display == EGL_NO_DISPLAY || s_context == EGL_NO_CONTEXT)
+		return 0;
+	EGLBoolean ok = eglMakeCurrent(s_display, s_surface, s_surface, s_context);
+	PS4_Log("[gl] context made current on this thread: %s (0x%X)", ok ? "ok" : "FAILED", eglGetError());
+	return ok ? 1 : 0;
 }
 
 extern "C" void

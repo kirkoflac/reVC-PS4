@@ -639,12 +639,23 @@ PS4_Exit(int code)
 // stack is the firmware's default, the game was made for the PC's 1 MB+
 #define GAME_STACK_SIZE (8*1024*1024)
 
+// GL started on the main thread (PS4GL_Init in main, as ioQuake3-PS4 and
+// RetroArch do), its context handed to the game thread
+#ifndef __GLIBC__
+extern "C" int pthread_attr_get_np(pthread_t, pthread_attr_t *);	// libkernel (pthread.h: _GNU_SOURCE only)
+#endif
+static bool s_glStarted;
+static volatile bool s_threadNoContext;
+
 static void*
-GameThread(void *)
+GameThread(void *onMain)
 {
-	// the GL context is made in this thread (PS4GL_Init): all of EGL/GL is
-	// used from here only
-	bool gl = PS4GL_Init(NULL, NULL) != 0;
+	bool gl = s_glStarted;
+	if(gl && !onMain && !PS4GL_MakeCurrent()){
+		// the game runs on the main thread instead (main() sees this)
+		s_threadNoContext = true;
+		return nil;
+	}
 	// the game files first: the set-up screen (a system dialog without
 	// graphics) says what's missing and waits for it
 	if(!PS4_RunSetupScreen())
@@ -688,17 +699,40 @@ main(int argc, char *argv[])
 	}
 	PS4_PadInit();
 
+	{
+		pthread_attr_t a;
+		size_t sz = 0;
+		pthread_attr_init(&a);
+#ifdef __GLIBC__
+		if(pthread_getattr_np(pthread_self(), &a) == 0){
+#else
+		if(pthread_attr_get_np(pthread_self(), &a) == 0){
+#endif
+			pthread_attr_getstacksize(&a, &sz);
+			pthread_attr_destroy(&a);
+		}
+		PS4_Log("[main] main thread stack: %zu KB", sz >> 10);
+	}
+	s_glStarted = PS4GL_Init(NULL, NULL) != 0;
+	if(s_glStarted)
+		PS4GL_ReleaseCurrent();
+
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setstacksize(&attr, GAME_STACK_SIZE);
 	pthread_t thread;
 	int ret = pthread_create(&thread, &attr, GameThread, nil);
 	pthread_attr_destroy(&attr);
-	if(ret != 0){
-		PS4_Log("[main] the game thread wasn't created (%d): the game runs on the main thread", ret);
-		GameThread(nil);
-	}else
+	if(ret == 0){
 		pthread_join(thread, nil);
+		if(!s_threadNoContext)
+			PS4_Exit(0);
+		PS4_Log("[main] the GL context couldn't move to the game thread: the game runs on the main thread");
+	}else
+		PS4_Log("[main] the game thread wasn't created (%d): the game runs on the main thread", ret);
+	if(s_glStarted)
+		PS4GL_MakeCurrent();
+	GameThread((void*)1);
 	PS4_Exit(0);
 	return 0;
 }
