@@ -19,6 +19,10 @@
 #ifdef AUDIO_OAL_USE_OPUS
 #include <opusfile.h>
 #endif
+#ifdef AUDIO_OAL_USE_MINIMP3
+#define MINIMP3_IMPLEMENTATION
+#include "minimp3.h"
+#endif
 
 #include <queue>
 #include <utility>
@@ -31,7 +35,14 @@
 #include "MusicManager.h"
 #include "stream.h"
 
+#ifdef __PS4__
+// PS4: a pthread with a stack of a known size (the default one is small and
+// the MP3 decoder needs ~20 KB of it)
+#include <pthread.h>
+pthread_t	gAudioThread;
+#else
 std::thread	gAudioThread;
+#endif
 std::mutex gAudioThreadQueueMutex;
 std::condition_variable gAudioThreadCv;
 bool gAudioThreadTerm = false;
@@ -693,6 +704,242 @@ public:
 };
 
 #endif
+
+#ifdef AUDIO_OAL_USE_MINIMP3
+// MP3 and the radio's ADF (an MP3 with every byte XORed with 0x22) decoded
+// with minimp3, for the platforms without libmpg123 (PS4). Same contract as
+// CMP3File: interleaved 16-bit samples, sample counts per channel, the
+// stereo buffer sorted for OpenAL. Seeking assumes a constant bitrate (the
+// game's files are), from reVC-PS3's decoder.
+class CMiniMP3File : public IDecoder
+{
+	enum { IN_BUF = 16384 };
+
+	FILE *m_pFile;
+	char *m_pPath;
+	uint8 m_nXor;
+	bool m_bOpened;
+	bool m_bFileNotOpenedYet;
+	uint32 m_nRate;
+	uint32 m_nChannels;
+	uint32 m_nDataStart;
+	uint32 m_nFileSize;
+	uint32 m_nBitrate;		// kbps of the first frame
+	uint32 m_nSampleCount;		// per channel
+	uint32 m_nPosition;		// sample frames from the start
+
+	mp3dec_t m_Dec;
+	uint8 *m_pIn;
+	uint32 m_nInSize, m_nInPos;
+	bool m_bEof;
+	int16 m_aPcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+	uint32 m_nPcmFrames, m_nPcmPos, m_nPcmChannels;
+
+	void Refill()
+	{
+		if(m_nInPos > 0){
+			memmove(m_pIn, m_pIn + m_nInPos, m_nInSize - m_nInPos);
+			m_nInSize -= m_nInPos;
+			m_nInPos = 0;
+		}
+		if(!m_bEof && m_nInSize < IN_BUF){
+			size_t got = fread(m_pIn + m_nInSize, 1, IN_BUF - m_nInSize, m_pFile);
+			if(got == 0)
+				m_bEof = true;
+			if(m_nXor)
+				for(size_t i = 0; i < got; i++)
+					m_pIn[m_nInSize + i] ^= m_nXor;
+			m_nInSize += (uint32)got;
+		}
+	}
+
+	bool DecodeFrame()
+	{
+		for(int tries = 0; tries < 64; tries++){
+			if(m_nInSize - m_nInPos < IN_BUF/2)
+				Refill();
+			if(m_nInSize - m_nInPos == 0)
+				return false;
+			mp3dec_frame_info_t info;
+			int samples = mp3dec_decode_frame(&m_Dec, m_pIn + m_nInPos, m_nInSize - m_nInPos, m_aPcm, &info);
+			if(info.frame_bytes == 0){
+				if(m_bEof){
+					m_nInPos = m_nInSize;
+					return false;
+				}
+				Refill();
+				continue;
+			}
+			m_nInPos += info.frame_bytes;
+			if(samples > 0){
+				m_nPcmFrames = samples;
+				m_nPcmPos = 0;
+				m_nPcmChannels = info.channels;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void SeekBytes(uint32 pos)
+	{
+		if(pos > m_nFileSize)
+			pos = m_nFileSize;
+		fseek(m_pFile, pos, SEEK_SET);
+		mp3dec_init(&m_Dec);
+		m_nInSize = m_nInPos = 0;
+		m_bEof = false;
+		m_nPcmFrames = m_nPcmPos = 0;
+	}
+
+public:
+	CMiniMP3File(const char *path, uint8 xorKey) :
+		m_pFile(nil), m_pPath(nil), m_nXor(xorKey), m_bOpened(false), m_bFileNotOpenedYet(true),
+		m_nRate(0), m_nChannels(0), m_nDataStart(0), m_nFileSize(0), m_nBitrate(0),
+		m_nSampleCount(0), m_nPosition(0), m_pIn(nil), m_nInSize(0), m_nInPos(0), m_bEof(false),
+		m_nPcmFrames(0), m_nPcmPos(0), m_nPcmChannels(0)
+	{
+		m_pPath = strdup(path);
+		m_bOpened = m_pPath != nil;
+		FileOpen();
+	}
+
+	~CMiniMP3File()
+	{
+		if(m_pFile)
+			fclose(m_pFile);
+		free(m_pIn);
+		free(m_pPath);
+	}
+
+	void FileOpen()
+	{
+		if(!m_bFileNotOpenedYet)
+			return;
+		m_bFileNotOpenedYet = false;
+		m_bOpened = false;
+		if(m_pPath == nil)
+			return;
+		m_pFile = fopen(m_pPath, "rb");
+		if(m_pFile == nil)
+			return;
+		m_pIn = (uint8*)malloc(IN_BUF);
+		if(m_pIn == nil)
+			return;
+		fseek(m_pFile, 0, SEEK_END);
+		m_nFileSize = (uint32)ftell(m_pFile);
+		fseek(m_pFile, 0, SEEK_SET);
+
+		// an ID3v2 tag before the frames
+		uint8 id3[10];
+		m_nDataStart = 0;
+		if(fread(id3, 1, 10, m_pFile) == 10){
+			if(m_nXor)
+				for(int i = 0; i < 10; i++)
+					id3[i] ^= m_nXor;
+			if(memcmp(id3, "ID3", 3) == 0)
+				m_nDataStart = 10 + ((id3[6]&0x7F)<<21 | (id3[7]&0x7F)<<14 | (id3[8]&0x7F)<<7 | (id3[9]&0x7F));
+		}
+		SeekBytes(m_nDataStart);
+
+		// the first frame: rate, channels, bitrate
+		Refill();
+		mp3dec_frame_info_t info;
+		memset(&info, 0, sizeof(info));
+		int samples = 0;
+		uint32 skipped = 0;
+		for(int i = 0; i < 16 && samples == 0; i++){
+			samples = mp3dec_decode_frame(&m_Dec, m_pIn + m_nInPos, m_nInSize - m_nInPos, m_aPcm, &info);
+			if(info.frame_bytes == 0)
+				break;
+			if(samples == 0){
+				m_nInPos += info.frame_bytes;
+				skipped += info.frame_bytes;
+			}
+		}
+		if(samples == 0 || info.hz == 0 || info.channels < 1 || info.channels > 2)
+			return;
+		m_nRate = info.hz;
+		m_nChannels = info.channels;
+		m_nBitrate = info.bitrate_kbps;
+
+		// the length: from a Xing/Info header (VBR), else from the bitrate
+		uint32 spf = info.layer == 1 ? 384 : (info.hz < 32000 ? 576 : 1152);
+		m_nSampleCount = 0;
+		const uint8 *fr = m_pIn + m_nInPos;
+		uint32 fb = info.frame_bytes;
+		for(uint32 o = 4; o + 12 < fb && o < 64; o++){
+			if(memcmp(fr+o, "Xing", 4) == 0 || memcmp(fr+o, "Info", 4) == 0){
+				uint32 flags = fr[o+4]<<24 | fr[o+5]<<16 | fr[o+6]<<8 | fr[o+7];
+				if(flags & 1){
+					uint32 frames = fr[o+8]<<24 | fr[o+9]<<16 | fr[o+10]<<8 | fr[o+11];
+					m_nSampleCount = frames * spf;
+				}
+				break;
+			}
+		}
+		if(m_nSampleCount == 0 && m_nBitrate)
+			m_nSampleCount = (uint32)((uint64)(m_nFileSize - m_nDataStart - skipped) * 8 / m_nBitrate * m_nRate / 1000);
+
+		SeekBytes(m_nDataStart);
+		m_nPosition = 0;
+		m_bOpened = true;
+	}
+
+	bool IsOpened() { return m_bOpened; }
+	uint32 GetSampleSize() { return sizeof(uint16); }
+	uint32 GetSampleCount() { return m_bOpened ? m_nSampleCount : 0; }
+	uint32 GetSampleRate() { return m_nRate; }
+	uint32 GetChannels() { return m_nChannels; }
+
+	void Seek(uint32 milliseconds)
+	{
+		if(!m_bOpened)
+			return;
+		uint32 pos = m_nDataStart;
+		if(milliseconds && m_nBitrate)
+			pos += (uint32)((uint64)milliseconds * m_nBitrate / 8);
+		SeekBytes(pos);
+		m_nPosition = ms2samples(milliseconds);
+	}
+
+	uint32 Tell()
+	{
+		if(!m_bOpened)
+			return 0;
+		return samples2ms(m_nPosition);
+	}
+
+	uint32 Decode(void *buffer)
+	{
+		if(!m_bOpened)
+			return 0;
+		int16 *out = (int16*)buffer;
+		uint32 maxFrames = GetBufferSamples() / m_nChannels;
+		uint32 n = 0;
+		while(n < maxFrames){
+			if(m_nPcmPos >= m_nPcmFrames && !DecodeFrame())
+				break;
+			while(m_nPcmPos < m_nPcmFrames && n < maxFrames){
+				int16 l = m_aPcm[m_nPcmPos*m_nPcmChannels];
+				int16 r = m_nPcmChannels == 2 ? m_aPcm[m_nPcmPos*m_nPcmChannels+1] : l;
+				if(m_nChannels == 2){
+					out[n*2] = l;
+					out[n*2+1] = r;
+				}else
+					out[n] = m_nPcmChannels == 2 ? (int16)(((int32)l + r) / 2) : l;
+				n++;
+				m_nPcmPos++;
+			}
+		}
+		m_nPosition += n;
+		uint32 size = n * m_nChannels * sizeof(int16);
+		if(m_nChannels == 2 && size)
+			SortStereoBuffer.SortStereo(buffer, size);
+		return size;
+	}
+};
+#endif
 #define VAG_LINE_SIZE (0x10)
 #define VAG_SAMPLES_IN_LINE (28)
 
@@ -1199,7 +1446,17 @@ void CStream::Initialise()
 	mpg123_init();
 #endif
 #ifdef MULTITHREADED_AUDIO
+#ifdef __PS4__
+	{
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, 1024*1024);
+		pthread_create(&gAudioThread, &attr, [](void*) -> void* { audioFileOpsThread(); return nil; }, nil);
+		pthread_attr_destroy(&attr);
+	}
+#else
 	gAudioThread = std::thread(audioFileOpsThread);
+#endif
 #endif
 }
 
@@ -1214,7 +1471,11 @@ void CStream::Terminate()
 	gAudioThreadQueueMutex.unlock();
 
 	gAudioThreadCv.notify_one();
+#ifdef __PS4__
+	pthread_join(gAudioThread, nil);
+#else
 	gAudioThread.join();
+#endif
 #endif
 }
 
@@ -1284,6 +1545,12 @@ bool CStream::Open(const char* filename, uint32 overrideSampleRate)
 		m_pSoundFile = new CMP3File(m_aFilename);
 	else if (!strcasecmp(&m_aFilename[strlen(m_aFilename) - strlen(".adf")], ".adf"))
 		m_pSoundFile = new CADFFile(m_aFilename);
+#endif
+#ifdef AUDIO_OAL_USE_MINIMP3
+	else if (!strcasecmp(&m_aFilename[strlen(m_aFilename) - strlen(".mp3")], ".mp3"))
+		m_pSoundFile = new CMiniMP3File(m_aFilename, 0);
+	else if (!strcasecmp(&m_aFilename[strlen(m_aFilename) - strlen(".adf")], ".adf"))
+		m_pSoundFile = new CMiniMP3File(m_aFilename, 0x22);
 #endif
 	else if (!strcasecmp(&m_aFilename[strlen(m_aFilename) - strlen(".vb")], ".VB"))
 		m_pSoundFile = new CVbFile(m_aFilename, overrideSampleRate);

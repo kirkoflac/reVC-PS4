@@ -1,0 +1,197 @@
+#---------------------------------------------------------------------------------
+# reVC-PS4 -- reVC (GTA Vice City) for PS4 homebrew (OpenOrbis toolchain),
+# rendered with librw's GL3 backend on Sony's Piglet (GLES 2.0) driver.
+#
+#   make -C ps4            -> ps4/IV0000-REVC00001_00-REVCPS4000000000.pkg
+#   make -C ps4 DEBUG=1    debug build (-O0 -g, asserts)
+#   make -C ps4 clean
+#
+# Needs: clang + ld.lld (LLVM), the OpenOrbis PS4 toolchain (OO_PS4_TOOLCHAIN),
+# and the .NET runtime for PkgTool (any version >= 3.0, rolled forward).
+#---------------------------------------------------------------------------------
+
+ROOT      := $(abspath $(CURDIR)/..)
+OO_PS4_TOOLCHAIN ?= $(abspath $(ROOT)/../toolchain/OpenOrbis/PS4Toolchain)
+TC        := $(OO_PS4_TOOLCHAIN)
+ifeq ($(wildcard $(TC)/link.x),)
+  $(error OpenOrbis toolchain not found: set OO_PS4_TOOLCHAIN)
+endif
+
+VERSION   := 1.00
+TITLE     := reVC
+TITLE_ID  := REVC00001
+CONTENT_ID:= IV0000-REVC00001_00-REVCPS4000000000
+DEBUG     ?= 0
+
+ifeq ($(DEBUG),1)
+  VARIANT := debug
+else
+  VARIANT := release
+endif
+OBJDIR    := $(CURDIR)/build/$(VARIANT)/obj
+STAGE     := $(CURDIR)/build/$(VARIANT)/pkg
+ELF       := $(CURDIR)/build/$(VARIANT)/revc.elf
+OUT_PKG   := $(CURDIR)/$(CONTENT_ID).pkg
+
+CC        := clang
+CXX       := clang++
+LD        := ld.lld
+STRIP     := llvm-strip
+# PkgTool: the framework-dependent build of the toolchain (the self-contained
+# Linux one needs OpenSSL 1.x), run on whatever .NET is installed.
+PKGTOOL   := DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_ROLL_FORWARD=Major dotnet $(TC)/bin/windows/PkgTool.Core.dll
+FSELF     := OO_PS4_TOOLCHAIN=$(TC) $(TC)/bin/linux/create-fself
+
+#---------------------------------------------------------------------------------
+# Sources
+#---------------------------------------------------------------------------------
+SRC := $(ROOT)/src
+RW  := $(ROOT)/vendor/librw/src
+OAL := $(ROOT)/vendor/openal-soft-src
+
+LIBRW_SRCS := $(wildcard $(RW)/*.cpp) $(wildcard $(RW)/d3d/*.cpp) $(wildcard $(RW)/gl/*.cpp) \
+  $(wildcard $(RW)/ps2/*.cpp) $(RW)/lodepng/lodepng.cpp
+LIBRW_C_SRCS := $(RW)/gl/glad/glad.c
+
+GAME_DIRS := animation audio audio/oal audio/eax buildings collision control core entities extras \
+  fakerw math modelinfo objects peds renderer rw save skel text vehicles weapons
+GAME_SRCS := $(foreach d,$(GAME_DIRS),$(wildcard $(SRC)/$(d)/*.cpp))
+GAME_SRCS := $(filter-out \
+  $(SRC)/core/CdStream.cpp $(SRC)/core/CdStream_posix.cpp \
+  $(SRC)/audio/sampman_miles.cpp $(SRC)/audio/sampman_null.cpp \
+  $(SRC)/extras/custompipes_d3d9.cpp, $(GAME_SRCS))
+PS4_SRCS  := $(wildcard $(SRC)/skel/ps4/*.cpp)
+PS4_C_SRCS:= $(wildcard $(SRC)/skel/ps4/*.c)
+
+GAME_INCS := $(foreach d,$(GAME_DIRS),-I$(SRC)/$(d)) -I$(SRC)/skel/ps4 -I$(SRC)/audio/eax -I$(SRC)/extras/shaders
+
+include $(CURDIR)/openal.mk
+
+#---------------------------------------------------------------------------------
+# Flags
+#---------------------------------------------------------------------------------
+TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
+  -isysroot $(TC) -isystem $(TC)/include
+COMMON_FLAGS := $(TARGET_FLAGS) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
+  -D__PS4__ -D__ORBIS__ -DLIBRW -DRW_GL3 -DLIBRW_PS4 -DAUDIO_OAL -DAL_LIBTYPE_STATIC \
+  -DUSE_OUR_VERSIONING -Wno-everything
+ifeq ($(DEBUG),1)
+  COMMON_FLAGS += -O0 -g -DDEBUG -DPS4_DEBUG
+else
+  COMMON_FLAGS += -O2 -DNDEBUG
+endif
+CXX_STD      := -std=gnu++14 -isystem $(TC)/include/c++/v1 -fexceptions -fcxx-exceptions
+
+LIBRW_FLAGS := $(COMMON_FLAGS) -I$(RW) -I$(ROOT)/vendor/librw
+GAME_FLAGS  := $(COMMON_FLAGS) -I$(ROOT)/vendor/librw -I$(SRC) $(GAME_INCS) -I$(OAL)/include \
+  -I$(ROOT)/vendor/minimp3
+
+LIBS := -lc -lkernel -lc++ -lc++abi -lSceSysmodule -lSceSystemService -lSceUserService \
+  -lScePad -lSceAudioOut -lScePigletv2VSH -lSceLibcInternal -lSceMsgDialog -lSceCommonDialog
+
+#---------------------------------------------------------------------------------
+# Objects
+#---------------------------------------------------------------------------------
+obj = $(OBJDIR)/$(subst $(ROOT)/,,$(basename $(1))).o
+LIBRW_OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS),$(call obj,$(s)))
+GAME_OBJS  := $(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(PS4_C_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
+OAL_OBJS   := $(foreach s,$(OAL_SRCS) $(OAL_C_SRCS),$(call obj,$(s)))
+ALL_OBJS   := $(GAME_OBJS) $(LIBRW_OBJS) $(OAL_OBJS)
+
+.DEFAULT_GOAL := all
+.PHONY: all clean objs elf oal rw game
+oal: $(OAL_OBJS)
+rw: $(LIBRW_OBJS)
+game: $(GAME_OBJS)
+all: $(OUT_PKG)
+elf: $(ELF)
+objs: $(ALL_OBJS)
+
+define cxx_rule
+$(call obj,$(1)): $(1)
+	@mkdir -p $$(dir $$@)
+	@echo "  CXX $(subst $(ROOT)/,,$(1))"
+	@$(CXX) $(CXX_STD) $(2) -c $$< -o $$@
+endef
+define c_rule
+$(call obj,$(1)): $(1)
+	@mkdir -p $$(dir $$@)
+	@echo "  CC  $(subst $(ROOT)/,,$(1))"
+	@$(CC) -std=gnu11 $(2) -c $$< -o $$@
+endef
+
+$(foreach s,$(LIBRW_SRCS),$(eval $(call cxx_rule,$(s),$(LIBRW_FLAGS))))
+$(foreach s,$(LIBRW_C_SRCS),$(eval $(call c_rule,$(s),$(LIBRW_FLAGS))))
+$(foreach s,$(GAME_SRCS) $(PS4_SRCS),$(eval $(call cxx_rule,$(s),$(GAME_FLAGS))))
+$(foreach s,$(PS4_C_SRCS),$(eval $(call c_rule,$(s),$(GAME_FLAGS))))
+$(foreach s,$(OAL_SRCS),$(eval $(call cxx_rule,$(s),$(OAL_FLAGS))))
+$(foreach s,$(OAL_C_SRCS),$(eval $(call c_rule,$(s),$(OAL_FLAGS))))
+
+GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo unknown)
+$(OBJDIR)/GitSHA1.o: FORCE
+	@mkdir -p $(OBJDIR)
+	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\n' '$(GIT_SHA1)' > $(OBJDIR)/GitSHA1.cpp
+	@$(CXX) $(CXX_STD) $(GAME_FLAGS) -c $(OBJDIR)/GitSHA1.cpp -o $@
+FORCE:
+
+# The --wrap list: the path functions go through the PS4 layer's emulated
+# working directory (src/skel/ps4/ps4_fs.cpp). malloc & co. are replaced by
+# the big flexible-memory mspace (ps4_mem.c) by symbol interposition.
+WRAPS := fopen open stat lstat access opendir mkdir rmdir remove unlink rename chdir getcwd realpath
+$(ELF): $(ALL_OBJS)
+	@echo "  LD  $(notdir $@)"
+	@$(LD) -m elf_x86_64 -pie --script $(TC)/link.x --eh-frame-hdr \
+	  $(addprefix --wrap=,$(WRAPS)) -o $@ $(TC)/lib/crt1.o $(ALL_OBJS) -L$(TC)/lib $(LIBS)
+
+#---------------------------------------------------------------------------------
+# Package
+#---------------------------------------------------------------------------------
+# param.sfo: ATTRIBUTE 0x42 / ATTRIBUTE2 0x2 so Cross confirms in system
+# dialogs; PAID 0x3800000000000011 (homebrew that boots on GoldHEN firmwares).
+AUTHINFO := 000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+PKG_ASSETS := $(shell cd $(CURDIR)/pkg && find . -type f | sed 's|^\./||' | sort)
+GAMEFILES  := $(shell cd $(ROOT)/gamefiles && find . -type f ! -name 'gamecontrollerdb.txt' | sed 's|^\./||' | sort)
+
+$(STAGE)/eboot.bin: $(ELF)
+	@mkdir -p $(STAGE)
+ifeq ($(DEBUG),1)
+	@cp $(ELF) $(ELF).s
+else
+	@$(STRIP) --strip-debug $(ELF) -o $(ELF).s
+endif
+	@$(FSELF) -in=$(ELF).s -out=$(ELF).oelf --eboot "$@" --paid 0x3800000000000011 --authinfo $(AUTHINFO)
+
+$(STAGE)/sce_sys/param.sfo: Makefile
+	@mkdir -p $(dir $@) && rm -f $@
+	@$(PKGTOOL) sfo_new $@ >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 66 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE2 --type Integer --maxsize 4 --value 2 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value 'obs' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ PARENTAL_LEVEL --type Integer --maxsize 4 --value 1 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)' >/dev/null
+	@for i in 1 2 3 4 5 6 7; do $(PKGTOOL) sfo_setentry $@ SERVICE_ID_ADDCONT_ADD_$$i --type Utf8 --maxsize 20 --value '' >/dev/null; done
+
+STAGED := eboot.bin sce_sys/param.sfo $(PKG_ASSETS) $(addprefix gamefiles/,$(GAMEFILES))
+
+$(STAGE)/pkg.gp4: $(STAGE)/eboot.bin $(STAGE)/sce_sys/param.sfo $(addprefix $(CURDIR)/pkg/,$(PKG_ASSETS)) $(addprefix $(ROOT)/gamefiles/,$(GAMEFILES)) $(CURDIR)/mkgp4.py
+	@cd $(CURDIR)/pkg && for f in $(PKG_ASSETS); do mkdir -p $(STAGE)/$$(dirname $$f); cp $$f $(STAGE)/$$f; done
+	@cd $(ROOT)/gamefiles && for f in $(GAMEFILES); do mkdir -p $(STAGE)/gamefiles/$$(dirname $$f); cp $$f $(STAGE)/gamefiles/$$f; done
+	@python3 $(CURDIR)/mkgp4.py $(CONTENT_ID) $(STAGE) $@ $(STAGED)
+
+$(OUT_PKG): $(STAGE)/pkg.gp4
+	@echo "  PKG $(notdir $@)"
+	@cd $(STAGE) && $(PKGTOOL) pkg_build pkg.gp4 $(CURDIR) >/dev/null
+	@$(PKGTOOL) pkg_validate $@ | tail -1
+
+clean:
+	rm -rf $(CURDIR)/build $(OUT_PKG)
+
+-include $(ALL_OBJS:.o=.d)

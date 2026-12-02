@@ -1,5 +1,8 @@
 #include "common.h"
 #include "crossplatform.h"
+#ifdef __PS4__
+#include "ps4_platform.h"
+#endif
 #include "FileMgr.h"
 
 #ifdef __APPLE__
@@ -287,6 +290,30 @@ char* casepath(char const* path, bool checkPathFirst)
     out[1] = 0;
     rl = 1;
 #else
+#ifdef __PS4__
+    // Absolute paths in the game folder or in the PKG's gamefiles: matched
+    // from that folder (known to exist), not from the sandbox's root
+    bool prefixed = false;
+    {
+        const char *prefixes[2] = { PS4_GetGameRoot(), PS4_BUNDLE_DIR };
+        for (int i = 0; i < 2 && !prefixed; i++) {
+            size_t pl = strlen(prefixes[i]);
+            if (pl > 0 && strncmp(p, prefixes[i], pl) == 0 && (p[pl] == '/' || p[pl] == '\\' || p[pl] == '\0')) {
+                DIR *pd = opendir(prefixes[i]);
+                if (pd == NULL)
+                    continue;
+                d = pd;
+                strcpy(out, prefixes[i]);
+                rl = pl;
+                p += pl;
+                prefixed = true;
+            }
+        }
+    }
+    if (prefixed)
+        ;
+    else
+#endif
     if (p[0] == '/' || p[0] == '\\')
     {
         d = opendir("/");

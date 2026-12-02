@@ -1,0 +1,227 @@
+// ps4_gl.cpp -- Piglet (Sony's GLES 2.0 + EGL driver) for librw and the
+// start-up screen.
+//
+// From ioQuake3-PS4 (hardware verified on FW 9.00, GoldHEN):
+//  - libScePigletv2VSH.sprx is loaded from /data/self/system/common/lib, the
+//    firmware's sandbox /common/lib, or the PKG; the shader compiler
+//    libSceShaccVSH.sprx isn't in retail firmware: it comes from the user
+//    (the same file RetroArch uses), without it glCompileShader can't work;
+//  - scePigletSetConfigurationVSH once per process (a second call crashes),
+//    eglTerminate never (Piglet can't be set up again);
+//  - the EGL native window is exactly 16 bytes { id, w, h, pad } (anything
+//    else freezes eglSwapBuffers), 1920x1080, eglSwapInterval(0);
+//  - no EGL config has a depth buffer (librw renders to an FBO for that).
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include <orbis/Pigletv2VSH.h>
+#include <orbis/libkernel.h>
+
+#include "ps4_platform.h"
+
+static bool s_initDone, s_initOk;
+static int s_pigletModule = -1, s_shaccModule = -1;
+static EGLDisplay s_display = EGL_NO_DISPLAY;
+static EGLSurface s_surface = EGL_NO_SURFACE;
+static EGLContext s_context = EGL_NO_CONTEXT;
+static int s_width = 1920, s_height = 1080;
+static char s_glError[512];
+static char s_shaccTried[1024];
+
+static int
+LoadModule(const char *path, char *triedLog, size_t triedSize)
+{
+	int ret = 0;
+	int handle = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &ret);
+	PS4_Log("[gl] load %s: 0x%08x", path, (unsigned)handle);
+	if(triedLog){
+		size_t len = strlen(triedLog);
+		snprintf(triedLog + len, triedSize - len, "%s%s (0x%08X)", len ? "\n" : "", path, (unsigned)handle);
+	}
+	return handle;
+}
+
+// the module from the first of these paths that loads
+static int
+LoadFromPaths(const char *name, char *triedLog, size_t triedSize)
+{
+	char path[512];
+	const char *root = PS4_GetGameRoot();
+	int h;
+
+	snprintf(path, sizeof(path), "/data/self/system/common/lib/%s", name);
+	if((h = LoadModule(path, triedLog, triedSize)) >= 0) return h;
+	snprintf(path, sizeof(path), "%s/%s", PS4_DATA_DIR "/modules", name);
+	if((h = LoadModule(path, triedLog, triedSize)) >= 0) return h;
+	if(root[0] && strcmp(root, PS4_DATA_DIR) != 0){
+		snprintf(path, sizeof(path), "%s/modules/%s", root, name);
+		if((h = LoadModule(path, triedLog, triedSize)) >= 0) return h;
+	}
+	const char *sw = sceKernelGetFsSandboxRandomWord();
+	if(sw){
+		snprintf(path, sizeof(path), "/%s/common/lib/%s", sw, name);
+		if((h = LoadModule(path, triedLog, triedSize)) >= 0) return h;
+	}
+	snprintf(path, sizeof(path), "/system/common/lib/%s", name);
+	if((h = LoadModule(path, triedLog, triedSize)) >= 0) return h;
+	snprintf(path, sizeof(path), "/app0/sce_module/%s", name);
+	return LoadModule(path, triedLog, triedSize);
+}
+
+extern "C" int
+PS4GL_Init(int *width, int *height)
+{
+	if(s_initDone){
+		if(width) *width = s_width;
+		if(height) *height = s_height;
+		return s_initOk;
+	}
+	s_initDone = true;
+
+	s_pigletModule = LoadFromPaths("libScePigletv2VSH.sprx", NULL, 0);
+	if(s_pigletModule < 0){
+		snprintf(s_glError, sizeof(s_glError), "The graphics driver (libScePigletv2VSH.sprx) didn't load: 0x%08X", (unsigned)s_pigletModule);
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+	s_shaccTried[0] = '\0';
+	s_shaccModule = LoadFromPaths("libSceShaccVSH.sprx", s_shaccTried, sizeof(s_shaccTried));
+	PS4_Log("[gl] shader compiler: %s", s_shaccModule >= 0 ? "loaded" : "NOT FOUND");
+
+	OrbisPglConfig cfg;
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.size = sizeof(cfg);
+	cfg.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
+	cfg.processOrder = 1;
+	cfg.systemSharedMemorySize = 250ULL*1024*1024;
+	cfg.videoSharedMemorySize = 512ULL*1024*1024;
+	cfg.maxMappedFlexibleMemory = 170ULL*1024*1024;
+	cfg.drawCommandBufferSize = 1*1024*1024;
+	cfg.lcueResourceBufferSize = 1*1024*1024;
+	cfg.dbgPosCmd_0x40 = s_width;
+	cfg.dbgPosCmd_0x44 = s_height;
+	cfg.dbgPosCmd_0x48 = 0;
+	cfg.dbgPosCmd_0x4C = 0;
+	cfg.unk_0x5C = 2;
+	if(!scePigletSetConfigurationVSH(&cfg))
+		PS4_Log("[gl] scePigletSetConfigurationVSH failed (going on)");
+
+	EGLint major = 0, minor = 0;
+	s_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+	if(s_display == EGL_NO_DISPLAY || !eglInitialize(s_display, &major, &minor)){
+		snprintf(s_glError, sizeof(s_glError), "eglInitialize failed: 0x%X", eglGetError());
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+	PS4_Log("[gl] EGL %d.%d", major, minor);
+	eglBindAPI(EGL_OPENGL_ES_API);
+
+	const EGLint configAttribs[] = {
+		EGL_RED_SIZE, 8,
+		EGL_GREEN_SIZE, 8,
+		EGL_BLUE_SIZE, 8,
+		EGL_ALPHA_SIZE, 8,
+		EGL_DEPTH_SIZE, 0,
+		EGL_STENCIL_SIZE, 0,
+		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+		EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+		EGL_NONE
+	};
+	EGLConfig config;
+	EGLint numConfigs = 0;
+	if(!eglChooseConfig(s_display, configAttribs, &config, 1, &numConfigs) || numConfigs < 1){
+		snprintf(s_glError, sizeof(s_glError), "eglChooseConfig failed: 0x%X", eglGetError());
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+
+	static struct { uint32_t id, w, h, pad; } window;
+	window.id = 0;
+	window.w = s_width;
+	window.h = s_height;
+	window.pad = 0;
+	const EGLint windowAttribs[] = { EGL_RENDER_BUFFER, EGL_BACK_BUFFER, EGL_NONE };
+	s_surface = eglCreateWindowSurface(s_display, config, (EGLNativeWindowType)&window, windowAttribs);
+	if(s_surface == EGL_NO_SURFACE){
+		snprintf(s_glError, sizeof(s_glError), "eglCreateWindowSurface failed: 0x%X", eglGetError());
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+	const EGLint contextAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+	s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, contextAttribs);
+	if(s_context == EGL_NO_CONTEXT){
+		snprintf(s_glError, sizeof(s_glError), "eglCreateContext failed: 0x%X", eglGetError());
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+	if(!eglMakeCurrent(s_display, s_surface, s_surface, s_context)){
+		snprintf(s_glError, sizeof(s_glError), "eglMakeCurrent failed: 0x%X", eglGetError());
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+	eglSwapInterval(s_display, 0);
+
+	PS4_Log("[gl] GL_VENDOR %s", (const char*)glGetString(GL_VENDOR));
+	PS4_Log("[gl] GL_RENDERER %s", (const char*)glGetString(GL_RENDERER));
+	PS4_Log("[gl] GL_VERSION %s", (const char*)glGetString(GL_VERSION));
+
+	if(width) *width = s_width;
+	if(height) *height = s_height;
+	s_initOk = true;
+	return 1;
+}
+
+extern "C" void
+PS4GL_SwapBuffers(void)
+{
+	if(s_display != EGL_NO_DISPLAY && s_surface != EGL_NO_SURFACE)
+		eglSwapBuffers(s_display, s_surface);
+}
+
+extern "C" int
+PS4GL_HaveShaderCompiler(void)
+{
+	return s_shaccModule >= 0;
+}
+
+const char *
+PS4GL_GetError(void)
+{
+	return s_glError;
+}
+
+const char *
+PS4GL_GetShaccPathsTried(void)
+{
+	return s_shaccTried;
+}
+
+// glad's loader: wrappers of the functions the Piglet stub exports (called
+// through the PLT, as other PS4 homebrew calls Piglet), then eglGetProcAddress
+#include "ps4_glprocs.inc"
+struct GlProc { const char *name; void *addr; };
+static const GlProc s_glProcs[] = {
+	PS4_GLPROCS
+	{ NULL, NULL }
+};
+
+extern "C" void *
+PS4GL_GetProcAddress(const char *name)
+{
+	for(const GlProc *p = s_glProcs; p->name; p++)
+		if(strcmp(p->name, name) == 0)
+			return p->addr;
+	return (void*)eglGetProcAddress(name);
+}
+
+extern "C" void
+PS4GL_ShaderError(const char *what, const char *log)
+{
+	PS4_Log("[gl] shader error (%s): %s", what, log ? log : "");
+	char msg[2048];
+	snprintf(msg, sizeof(msg), "A shader failed to compile (%s).\n\n%s", what, log ? log : "");
+	PS4_FatalError("Graphics error", msg);
+}

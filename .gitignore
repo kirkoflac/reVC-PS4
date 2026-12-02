@@ -364,3 +364,7 @@ codewarrior/Release/
 codewarrior/Debug/
 
 src/extras/GitSHA1.cpp
+
+# PS4 build
+ps4/build/
+ps4/*.pkg

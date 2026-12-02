@@ -492,6 +492,11 @@ bindTexture(uint32 texid)
 void
 bindFramebuffer(uint32 fbo)
 {
+#ifdef LIBRW_PS4
+	// the screen is the main FBO (see createMainFbo)
+	if(fbo == 0)
+		fbo = glGlobals.mainFbo;
+#endif
 	if(currentFramebuffer != fbo){
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 		currentFramebuffer = fbo;
@@ -511,8 +516,41 @@ static GLint filterConvMap_MIP[] = {
 
 static GLint addressConvMap[] = {
 	0, GL_REPEAT, GL_MIRRORED_REPEAT,
-	GL_CLAMP_TO_EDGE, GL_CLAMP_TO_BORDER
+	GL_CLAMP_TO_EDGE,
+#ifdef LIBRW_PS4
+	GL_CLAMP_TO_EDGE	// GLES 2.0 has no border clamping
+#else
+	GL_CLAMP_TO_BORDER
+#endif
 };
+
+// Whether a raster may be sampled with a mipmap filter. GLES 2.0 has no
+// GL_TEXTURE_MAX_LEVEL: a texture is only complete with every level down to
+// 1x1, otherwise it samples as black. TXDs often stop before that.
+static bool
+useMipmaps(Gl3Raster *natras)
+{
+	if(natras->autogenMipmap)
+		return true;
+	if(natras->numLevels <= 1)
+		return false;
+#ifdef LIBRW_PS4
+	return natras->mipComplete;
+#else
+	return true;
+#endif
+}
+
+static GLint
+addressMode(Gl3Raster *natras, int32 addressing)
+{
+#ifdef LIBRW_PS4
+	// NPOT textures without GL_OES_texture_npot must clamp
+	if(natras->npot && !gl3Caps.npotSupported)
+		return GL_CLAMP_TO_EDGE;
+#endif
+	return addressConvMap[addressing];
+}
 
 static void
 setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
@@ -524,7 +562,7 @@ setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
 			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, rwStateCache.texstage[stage].raster, nativeRasterOffset);
 			if(natras->filterMode != filter){
 				setActiveTexture(stage);
-				if(natras->autogenMipmap || natras->numLevels > 1){
+				if(useMipmaps(natras)){
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_MIP[filter]);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
 				}else{
@@ -535,7 +573,8 @@ setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
 			}
 			if(natras->maxAnisotropy != maxAniso){
 				setActiveTexture(stage);
-				glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)maxAniso);
+				if(gl3Caps.maxAnisotropy > 1.0f)
+					glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)maxAniso);
 				natras->maxAnisotropy = maxAniso;
 			}
 		}
@@ -550,9 +589,9 @@ setAddressU(uint32 stage, int32 addressing)
 		Raster *raster = rwStateCache.texstage[stage].raster;
 		if(raster){
 			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, raster, nativeRasterOffset);
-			if(natras->addressU == addressing){
+			if(natras->addressU != addressing){
 				setActiveTexture(stage);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addressConvMap[addressing]);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addressMode(natras, addressing));
 				natras->addressU = addressing;
 			}
 		}
@@ -567,9 +606,9 @@ setAddressV(uint32 stage, int32 addressing)
 		Raster *raster = rwStateCache.texstage[stage].raster;
 		if(raster){
 			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, rwStateCache.texstage[stage].raster, nativeRasterOffset);
-			if(natras->addressV == addressing){
+			if(natras->addressV != addressing){
 				setActiveTexture(stage);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addressConvMap[addressing]);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addressMode(natras, addressing));
 				natras->addressV = addressing;
 			}
 		}
@@ -625,7 +664,7 @@ setRasterStage(uint32 stage, Raster *raster)
 			uint32 addrU = rwStateCache.texstage[stage].addressingU;
 			uint32 addrV = rwStateCache.texstage[stage].addressingV;
 			if(natras->filterMode != filter){
-				if(natras->autogenMipmap || natras->numLevels > 1){
+				if(useMipmaps(natras)){
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_MIP[filter]);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
 				}else{
@@ -635,11 +674,11 @@ setRasterStage(uint32 stage, Raster *raster)
 				natras->filterMode = filter;
 			}
 			if(natras->addressU != addrU){
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addressConvMap[addrU]);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addressMode(natras, addrU));
 				natras->addressU = addrU;
 			}
 			if(natras->addressV != addrV){
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addressConvMap[addrV]);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addressMode(natras, addrV));
 				natras->addressV = addrV;
 			}
 			alpha = natras->hasAlpha;
@@ -1193,6 +1232,39 @@ flushCache(void)
 	flushUniforms();
 }
 
+// attach/detach a ZBUFFER raster to the bound FBO
+void
+attachZbuffer(uint32 texid)
+{
+#ifdef LIBRW_PS4
+	// GLES 2.0: no GL_DEPTH_STENCIL_ATTACHMENT; a packed depth/stencil
+	// renderbuffer goes to both points
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, texid);
+	if(glGlobals.packedDepthStencil)
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, texid);
+#else
+	if(gl3Caps.gles)
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, texid);
+	else
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texid, 0);
+#endif
+}
+
+void
+detachZbuffer(void)
+{
+#ifdef LIBRW_PS4
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+	if(glGlobals.packedDepthStencil)
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+#else
+	if(gl3Caps.gles)
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+	else
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+#endif
+}
+
 static void
 setFrameBuffer(Camera *cam)
 {
@@ -1216,24 +1288,20 @@ setFrameBuffer(Camera *cam)
 				Gl3Raster *oldfb = PLUGINOFFSET(Gl3Raster, natzb->fboMate, nativeRasterOffset);
 				if(oldfb->fbo){
 					bindFramebuffer(oldfb->fbo);
-					glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+					detachZbuffer();
 					bindFramebuffer(natfb->fbo);
 				}
 				oldfb->fboMate = nil;
 			}
 			natfb->fboMate = zbuf;
 			natzb->fboMate = fbuf;
-			if(natfb->fbo){
-				if(gl3Caps.gles)
-					glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, natzb->texid);
-				else
-					glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, natzb->texid, 0);
-			}
+			if(natfb->fbo)
+				attachZbuffer(natzb->texid);
 		}
 	}else{
 		// remove z-buffer
 		if(natfb->fboMate && natfb->fbo)
-			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+			detachZbuffer();
 		natfb->fboMate = nil;
 	}
 }
@@ -1246,6 +1314,9 @@ getFramebufferRect(Raster *frameBuffer)
 	if(fb->type == Raster::CAMERA){
 #ifdef LIBRW_SDL2
 		SDL_GetWindowSize(glGlobals.window, &r.w, &r.h);
+#elif defined(LIBRW_PS4)
+		r.w = glGlobals.winWidth;
+		r.h = glGlobals.winHeight;
 #else
 		glfwGetFramebufferSize(glGlobals.window, &r.w, &r.h);
 #endif
@@ -1400,6 +1471,10 @@ clearCamera(Camera *cam, RGBA *col, uint32 mode)
 		glDisable(GL_SCISSOR_TEST);
 }
 
+#ifdef LIBRW_PS4
+void presentMainFbo(void);
+#endif
+
 static void
 showRaster(Raster *raster, uint32 flags)
 {
@@ -1412,6 +1487,8 @@ showRaster(Raster *raster, uint32 flags)
 	else
 		SDL_GL_SetSwapInterval(0);
 	SDL_GL_SwapWindow(glGlobals.window);
+#elif defined(LIBRW_PS4)
+	presentMainFbo();
 #else
 	if(flags & Raster::FLIPWAITVSYNCH)
 		glfwSwapInterval(1);
@@ -1447,7 +1524,330 @@ rasterRenderFast(Raster *raster, int32 x, int32 y)
 	return 0;
 }
 
-#ifdef LIBRW_SDL2
+#ifdef LIBRW_PS4
+// ---------------------------------------------------------------------------
+// PS4: Piglet (Sony's GLES 2.0 / EGL driver). The context comes from the PS4
+// layer (PS4GL_Init: modules, scePigletSetConfigurationVSH, EGL at 1920x1080).
+// Piglet's EGL configs have no depth buffer, so the screen is an FBO with a
+// colour texture and a depth renderbuffer, drawn to the default framebuffer
+// by presentMainFbo() at every showRaster.
+// ---------------------------------------------------------------------------
+
+#ifndef GL_DEPTH24_STENCIL8_OES
+#define GL_DEPTH24_STENCIL8_OES 0x88F0
+#endif
+#ifndef GL_DEPTH_COMPONENT24_OES
+#define GL_DEPTH_COMPONENT24_OES 0x81A6
+#endif
+
+static bool
+hasExtension(const char *exts, const char *name)
+{
+	if(exts == nil)
+		return false;
+	size_t len = strlen(name);
+	const char *p = exts;
+	while((p = strstr(p, name)) != nil){
+		if((p == exts || p[-1] == ' ') && (p[len] == ' ' || p[len] == '\0'))
+			return true;
+		p += len;
+	}
+	return false;
+}
+
+// a renderbuffer of this format as the FBO's depth (and stencil); true if the
+// FBO is complete with it
+static bool
+tryDepthFormat(GLenum format, bool packed, int w, int h)
+{
+	GLuint rb = 0;
+	while(glGetError() != GL_NO_ERROR);
+	glGenRenderbuffers(1, &rb);
+	glBindRenderbuffer(GL_RENDERBUFFER, rb);
+	glRenderbufferStorage(GL_RENDERBUFFER, format, w, h);
+	glBindRenderbuffer(GL_RENDERBUFFER, 0);
+	if(glGetError() != GL_NO_ERROR){
+		glDeleteRenderbuffers(1, &rb);
+		return false;
+	}
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
+	if(packed)
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rb);
+	if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE){
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+		if(packed)
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+		glDeleteRenderbuffers(1, &rb);
+		while(glGetError() != GL_NO_ERROR);
+		return false;
+	}
+	glGlobals.mainDepthRb = rb;
+	glGlobals.depthFormat = format;
+	glGlobals.packedDepthStencil = packed;
+	return true;
+}
+
+static const char *blitVS =
+"attribute vec2 a_pos;\n"
+"varying vec2 v_tex;\n"
+"void main()\n"
+"{\n"
+"	v_tex = a_pos*0.5 + 0.5;\n"
+"	gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+"}\n";
+static const char *blitFS =
+"precision mediump float;\n"
+"varying vec2 v_tex;\n"
+"uniform sampler2D u_tex;\n"
+"void main()\n"
+"{\n"
+"	gl_FragColor = texture2D(u_tex, v_tex);\n"
+"}\n";
+
+static GLuint
+compileBlitShader(GLenum type, const char *src)
+{
+	GLuint sh = glCreateShader(type);
+	glShaderSource(sh, 1, &src, nil);
+	glCompileShader(sh);
+	GLint ok = 0;
+	glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+	if(!ok){
+		char log[1024] = "";
+		glGetShaderInfoLog(sh, sizeof(log), nil, log);
+		PS4GL_ShaderError(type == GL_VERTEX_SHADER ? "screen blit (vertex)" : "screen blit (fragment)", log);
+		glDeleteShader(sh);
+		return 0;
+	}
+	return sh;
+}
+
+static int
+createMainFbo(void)
+{
+	int w = glGlobals.winWidth;
+	int h = glGlobals.winHeight;
+
+	glGenTextures(1, &glGlobals.mainColorTex);
+	glBindTexture(GL_TEXTURE_2D, glGlobals.mainColorTex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nil);
+	glBindTexture(GL_TEXTURE_2D, 0);
+
+	glGenFramebuffers(1, &glGlobals.mainFbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, glGlobals.mainFbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glGlobals.mainColorTex, 0);
+
+	const char *exts = (const char*)glGetString(GL_EXTENSIONS);
+	bool ok = false;
+	if(hasExtension(exts, "GL_OES_packed_depth_stencil"))
+		ok = tryDepthFormat(GL_DEPTH24_STENCIL8_OES, true, w, h);
+	if(!ok && hasExtension(exts, "GL_OES_depth24"))
+		ok = tryDepthFormat(GL_DEPTH_COMPONENT24_OES, false, w, h);
+	if(!ok)
+		ok = tryDepthFormat(GL_DEPTH_COMPONENT16, false, w, h);
+	printf("[gl] main FBO %dx%d, depth 0x%x%s: %s\n", w, h, glGlobals.depthFormat,
+		glGlobals.packedDepthStencil ? " (with stencil)" : "", ok ? "ok" : "INCOMPLETE");
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	currentFramebuffer = 0;
+	if(!ok){
+		RWERROR((ERR_GENERAL, "could not make the main framebuffer"));
+		return 0;
+	}
+
+	// the blit to the screen
+	GLuint vs = compileBlitShader(GL_VERTEX_SHADER, blitVS);
+	if(vs == 0) return 0;
+	GLuint fs = compileBlitShader(GL_FRAGMENT_SHADER, blitFS);
+	if(fs == 0) return 0;
+	GLuint prog = glCreateProgram();
+	glBindAttribLocation(prog, 0, "a_pos");
+	glAttachShader(prog, vs);
+	glAttachShader(prog, fs);
+	glLinkProgram(prog);
+	glDeleteShader(vs);
+	glDeleteShader(fs);
+	GLint linked = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+	if(!linked){
+		char log[1024] = "";
+		glGetProgramInfoLog(prog, sizeof(log), nil, log);
+		PS4GL_ShaderError("screen blit (link)", log);
+		return 0;
+	}
+	glGlobals.blitProgram = prog;
+	glGlobals.blitPosLoc = 0;
+	glGlobals.blitTexLoc = glGetUniformLocation(prog, "u_tex");
+
+	static const float quad[] = { -1.0f, -1.0f,  1.0f, -1.0f,  -1.0f, 1.0f,  1.0f, 1.0f };
+	glGenBuffers(1, &glGlobals.blitVbo);
+	glBindBuffer(GL_ARRAY_BUFFER, glGlobals.blitVbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	return 1;
+}
+
+static void
+destroyMainFbo(void)
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	currentFramebuffer = 0;
+	if(glGlobals.mainFbo) glDeleteFramebuffers(1, &glGlobals.mainFbo);
+	if(glGlobals.mainColorTex) glDeleteTextures(1, &glGlobals.mainColorTex);
+	if(glGlobals.mainDepthRb) glDeleteRenderbuffers(1, &glGlobals.mainDepthRb);
+	if(glGlobals.blitProgram) glDeleteProgram(glGlobals.blitProgram);
+	if(glGlobals.blitVbo) glDeleteBuffers(1, &glGlobals.blitVbo);
+	glGlobals.mainFbo = glGlobals.mainColorTex = glGlobals.mainDepthRb = 0;
+	glGlobals.blitProgram = glGlobals.blitVbo = 0;
+}
+
+// Draws the main FBO to the screen and swaps. Every GL state touched here is
+// put back as it was, so librw's state caches stay right.
+void
+presentMainFbo(void)
+{
+	GLint prevProgram = 0, prevArrayBuffer = 0, prevActive = 0, prevTex0 = 0;
+	glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuffer);
+	glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+	glActiveTexture(GL_TEXTURE0);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
+
+	static const GLenum caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST };
+	GLboolean capOn[5];
+	for(int i = 0; i < 5; i++){
+		capOn[i] = glIsEnabled(caps[i]);
+		if(capOn[i]) glDisable(caps[i]);
+	}
+	GLint maxAttribs = 8;
+	glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+	if(maxAttribs > 16) maxAttribs = 16;
+	GLint attribOn[16];
+	GLint attribBuf0 = 0, attribSize0 = 4, attribType0 = GL_FLOAT, attribNorm0 = 0, attribStride0 = 0;
+	GLvoid *attribPtr0 = nil;
+	for(int i = 0; i < maxAttribs; i++){
+		attribOn[i] = 0;
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attribOn[i]);
+		if(attribOn[i] && i != 0) glDisableVertexAttribArray(i);
+	}
+	glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &attribBuf0);
+	glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &attribSize0);
+	glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &attribType0);
+	glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &attribNorm0);
+	glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &attribStride0);
+	glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &attribPtr0);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	currentFramebuffer = 0;
+	glViewport(0, 0, glGlobals.winWidth, glGlobals.winHeight);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+	glUseProgram(glGlobals.blitProgram);
+	glUniform1i(glGlobals.blitTexLoc, 0);
+	glBindTexture(GL_TEXTURE_2D, glGlobals.mainColorTex);
+	glBindBuffer(GL_ARRAY_BUFFER, glGlobals.blitVbo);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nil);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+	PS4GL_SwapBuffers();
+
+	// put everything back
+	glBindBuffer(GL_ARRAY_BUFFER, attribBuf0);
+	glVertexAttribPointer(0, attribSize0, attribType0, attribNorm0, attribStride0, attribPtr0);
+	if(!attribOn[0]) glDisableVertexAttribArray(0);
+	for(int i = 1; i < maxAttribs; i++)
+		if(attribOn[i]) glEnableVertexAttribArray(i);
+	glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuffer);
+	glBindTexture(GL_TEXTURE_2D, prevTex0);
+	glActiveTexture(prevActive);
+	glUseProgram(prevProgram);
+	for(int i = 0; i < 5; i++)
+		if(capOn[i]) glEnable(caps[i]);
+	// librw sets the viewport again for the next camera
+	glGlobals.presentWidth = 0;
+	glGlobals.presentHeight = 0;
+	glGlobals.presentOffX = 0;
+	glGlobals.presentOffY = 0;
+}
+
+static int
+openPS4(EngineOpenParams *openparams)
+{
+	glGlobals.winTitle = openparams->windowtitle;
+	glGlobals.pWindow = openparams->window;
+
+	memset(&gl3Caps, 0, sizeof(gl3Caps));
+
+	int w = 1920, h = 1080;
+	if(!PS4GL_Init(&w, &h)){
+		RWERROR((ERR_GENERAL, "PS4GL_Init failed"));
+		return 0;
+	}
+	glGlobals.winWidth = w;
+	glGlobals.winHeight = h;
+
+	glGlobals.numModes = 1;
+	glGlobals.modes = rwNewT(DisplayMode, 1, ID_DRIVER);
+	glGlobals.modes[0].mode.width = w;
+	glGlobals.modes[0].mode.height = h;
+	glGlobals.modes[0].depth = 32;
+	glGlobals.modes[0].flags = VIDEOMODEEXCLUSIVE;
+	glGlobals.currentMode = 0;
+	return 1;
+}
+
+static int
+closePS4(void)
+{
+	rwFree(glGlobals.modes);
+	glGlobals.modes = nil;
+	glGlobals.numModes = 0;
+	return 1;
+}
+
+static int
+startPS4(void)
+{
+	gl3Caps.gles = 1;
+	gl3Caps.glversion = 20;
+	if(!gladLoadGLES2Loader((GLADloadproc)PS4GL_GetProcAddress, gl3Caps.glversion)){
+		RWERROR((ERR_GENERAL, "gladLoadGLES2Loader failed"));
+		return 0;
+	}
+	printf("[gl] %s / %s / %s\n", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
+
+	const char *exts = (const char*)glGetString(GL_EXTENSIONS);
+	gl3Caps.npotSupported = hasExtension(exts, "GL_OES_texture_npot") ||
+		hasExtension(exts, "GL_ARB_texture_non_power_of_two");
+	printf("[gl] extensions: %s\n", exts ? exts : "(none)");
+
+	if(!createMainFbo())
+		return 0;
+
+	static int dummyWindow;
+	glGlobals.window = (GLFWwindow*)&dummyWindow;
+	*glGlobals.pWindow = glGlobals.window;
+	glGlobals.presentWidth = 0;
+	glGlobals.presentHeight = 0;
+	glGlobals.presentOffX = 0;
+	glGlobals.presentOffY = 0;
+	return 1;
+}
+
+static int
+stopPS4(void)
+{
+	// the EGL context stays: Piglet can't be set up twice in a process
+	destroyMainFbo();
+	return 1;
+}
+
+#elif defined(LIBRW_SDL2)
 
 static void
 addVideoMode(int displayIndex, int modeIndex)
@@ -1791,7 +2191,13 @@ initOpenGL(void)
 	gl3Caps.dxtSupported = !!GLAD_GL_EXT_texture_compression_s3tc;
 	gl3Caps.astcSupported = !!GLAD_GL_KHR_texture_compression_astc_ldr;
 
-	glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &gl3Caps.maxAnisotropy);
+	gl3Caps.maxAnisotropy = 1.0f;
+	if(GLAD_GL_EXT_texture_filter_anisotropic)
+		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &gl3Caps.maxAnisotropy);
+#ifdef LIBRW_PS4
+	printf("[gl] DXT %s, anisotropy %.0f, NPOT %s\n", gl3Caps.dxtSupported ? "yes" : "no (decoded on the CPU)",
+		gl3Caps.maxAnisotropy, gl3Caps.npotSupported ? "yes" : "no");
+#endif
 
 	if(gl3Caps.gles){
 		if(gl3Caps.glversion >= 30)
@@ -1843,7 +2249,7 @@ initOpenGL(void)
 
 	resetRenderState();
 
-	glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAnisotropy);
+	maxAnisotropy = gl3Caps.maxAnisotropy;
 
 	if(gl3Caps.glversion >= 30){
 		glGenVertexArrays(1, &vao);
@@ -1923,7 +2329,70 @@ finalizeOpenGL(void)
 	return 1;
 }
 
-#ifdef LIBRW_SDL2
+#ifdef LIBRW_PS4
+static int
+deviceSystemPS4(DeviceReq req, void *arg, int32 n)
+{
+	VideoMode *rwmode;
+
+	switch(req){
+	case DEVICEOPEN:
+		return openPS4((EngineOpenParams*)arg);
+	case DEVICECLOSE:
+		return closePS4();
+
+	case DEVICEINIT:
+		return startPS4() && initOpenGL();
+	case DEVICETERM:
+		return termOpenGL() && stopPS4();
+
+	case DEVICEFINALIZE:
+		return finalizeOpenGL();
+
+	case DEVICEGETNUMSUBSYSTEMS:
+		return 1;
+	case DEVICEGETCURRENTSUBSYSTEM:
+		return 0;
+	case DEVICESETSUBSYSTEM:
+		return n == 0;
+	case DEVICEGETSUBSSYSTEMINFO:
+		if(n != 0)
+			return 0;
+		strncpy(((SubSystemInfo*)arg)->name, "PS4", sizeof(SubSystemInfo::name));
+		return 1;
+
+	case DEVICEGETNUMVIDEOMODES:
+		return glGlobals.numModes;
+	case DEVICEGETCURRENTVIDEOMODE:
+		return glGlobals.currentMode;
+	case DEVICESETVIDEOMODE:
+		if(n >= glGlobals.numModes)
+			return 0;
+		glGlobals.currentMode = n;
+		return 1;
+	case DEVICEGETVIDEOMODEINFO:
+		if(n < 0 || n >= glGlobals.numModes)
+			return 0;
+		rwmode = (VideoMode*)arg;
+		rwmode->width = glGlobals.modes[n].mode.width;
+		rwmode->height = glGlobals.modes[n].mode.height;
+		rwmode->depth = glGlobals.modes[n].depth;
+		rwmode->flags = glGlobals.modes[n].flags;
+		return 1;
+
+	case DEVICEGETMAXMULTISAMPLINGLEVELS:
+	case DEVICEGETMULTISAMPLINGLEVELS:
+		return 1;
+	case DEVICESETMULTISAMPLINGLEVELS:
+		glGlobals.numSamples = 1;
+		return 1;
+	default:
+		return 0;
+	}
+	return 1;
+}
+
+#elif defined(LIBRW_SDL2)
 static int
 deviceSystemSDL2(DeviceReq req, void *arg, int32 n)
 {
@@ -2113,7 +2582,9 @@ Device renderdevice = {
 	gl3::im3DRenderPrimitive,
 	gl3::im3DRenderIndexedPrimitive,
 	gl3::im3DEnd,
-#ifdef LIBRW_SDL2
+#ifdef LIBRW_PS4
+	gl3::deviceSystemPS4
+#elif defined(LIBRW_SDL2)
 	gl3::deviceSystemSDL2
 #else
 	gl3::deviceSystemGLFW

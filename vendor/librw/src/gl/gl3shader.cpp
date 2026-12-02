@@ -196,9 +196,15 @@ compileshader(GLenum type, const char **src, GLuint *shader)
 		fprintf(stderr, "Error in %s shader\n",
 		  type == GL_VERTEX_SHADER ? "vertex" : "fragment");
 		glGetShaderiv(shdr, GL_INFO_LOG_LENGTH, &len);
+		if(len < 1) len = 1;
 		log = (char*)rwMalloc(len, MEMDUR_FUNCTION);
+		log[0] = '\0';
 		glGetShaderInfoLog(shdr, len, nil, log);
 		fprintf(stderr, "%s\n", log);
+#ifdef LIBRW_PS4
+		// doesn't return: the error goes on screen
+		PS4GL_ShaderError(type == GL_VERTEX_SHADER ? "vertex shader" : "fragment shader", log);
+#endif
 		rwFree(log);
 		return 1;
 	}
@@ -233,9 +239,14 @@ linkprogram(GLint vs, GLint fs, GLuint *program)
 	if(!success){
 		fprintf(stderr, "Error in program\n");
 		glGetProgramiv(prog, GL_INFO_LOG_LENGTH, &len);
+		if(len < 1) len = 1;
 		log = (char*)rwMalloc(len, MEMDUR_FUNCTION);
+		log[0] = '\0';
 		glGetProgramInfoLog(prog, len, nil, log);
 		fprintf(stderr, "%s\n", log);
+#ifdef LIBRW_PS4
+		PS4GL_ShaderError("shader program (link)", log);
+#endif
 		rwFree(log);
 		return 1;
 	}

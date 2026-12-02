@@ -57,6 +57,61 @@ getLevelSize(Raster *raster, int32 level)
 
 #ifdef RW_OPENGL
 
+// The internalformat argument of glTexImage2D: GLES 2.0 only takes the
+// unsized format, the same as <format>.
+static GLint
+texInternalFormat(Gl3Raster *natras)
+{
+#ifdef LIBRW_PS4
+	return natras->format;
+#else
+	return natras->internalFormat;
+#endif
+}
+
+static bool
+isPow2(int32 x)
+{
+	return x > 0 && (x & (x-1)) == 0;
+}
+
+// levels of a full mip chain down to 1x1
+static int32
+fullMipChain(int32 w, int32 h)
+{
+	int32 n = 1;
+	while(w > 1 || h > 1){
+		n++;
+		if(w > 1) w /= 2;
+		if(h > 1) h /= 2;
+	}
+	return n;
+}
+
+static void
+initLevelTracking(Raster *raster, Gl3Raster *natras)
+{
+	natras->levelsDefined = 0;
+	natras->mipComplete = false;
+	natras->npot = !isPow2(raster->width) || !isPow2(raster->height);
+}
+
+// after level <level> was uploaded
+static void
+levelUploaded(Raster *raster, Gl3Raster *natras, int32 level)
+{
+	if(level < 16)
+		natras->levelsDefined |= 1<<level;
+	int32 full = fullMipChain(raster->originalWidth, raster->originalHeight);
+	natras->mipComplete = full <= 16 && natras->levelsDefined == (uint16)((1<<full)-1);
+#ifdef LIBRW_PS4
+	if(natras->npot && !gl3Caps.npotSupported)
+		natras->mipComplete = false;
+#endif
+	// the filter has to be set again (mipmapped or not)
+	natras->filterMode = 0;
+}
+
 static Raster*
 rasterCreateTexture(Raster *raster)
 {
@@ -120,13 +175,16 @@ rasterCreateTexture(Raster *raster)
 	if(natras->autogenMipmap)
 		natras->numLevels = 1;
 
+	initLevelTracking(raster, natras);
 	glGenTextures(1, &natras->texid);
 	uint32 prev = bindTexture(natras->texid);
-	glTexImage2D(GL_TEXTURE_2D, 0, natras->internalFormat,
+	glTexImage2D(GL_TEXTURE_2D, 0, texInternalFormat(natras),
 	             raster->width, raster->height,
 	             0, natras->format, natras->type, nil);
 	// TODO: allocate other levels...probably
+#ifndef LIBRW_PS4
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, natras->numLevels-1);
+#endif
 	natras->filterMode = 0;
 	natras->addressU = 0;
 	natras->addressV = 0;
@@ -179,14 +237,27 @@ rasterCreateCameraTexture(Raster *raster)
 //		natras->type = GL_UNSIGNED_BYTE;
 //		natras->bpp = 4;
 	}
+#ifdef LIBRW_PS4
+	// GLES 2.0: RGBA8 is the colour format that is renderable and can be
+	// read back everywhere (rasterToImage steps by bpp, so C888 still works)
+	natras->internalFormat = GL_RGBA8;
+	natras->format = GL_RGBA;
+	natras->type = GL_UNSIGNED_BYTE;
+	natras->bpp = 4;
+#endif
 
 	raster->stride = raster->width*natras->bpp;
 
 	natras->autogenMipmap = (raster->format & (Raster::MIPMAP|Raster::AUTOMIPMAP)) == (Raster::MIPMAP|Raster::AUTOMIPMAP);
+	initLevelTracking(raster, natras);
+#ifdef LIBRW_PS4
+	// rendered into, never mipmapped
+	natras->autogenMipmap = 0;
+#endif
 
 	glGenTextures(1, &natras->texid);
 	uint32 prev = bindTexture(natras->texid);
-	glTexImage2D(GL_TEXTURE_2D, 0, natras->internalFormat,
+	glTexImage2D(GL_TEXTURE_2D, 0, texInternalFormat(natras),
 	             raster->width, raster->height,
 	             0, natras->format, natras->type, nil);
 	natras->filterMode = 0;
@@ -239,7 +310,13 @@ rasterCreateZbuffer(Raster *raster)
 		// have to use RBO on GLES!!
 		glGenRenderbuffers(1, &natras->texid);
 		glBindRenderbuffer(GL_RENDERBUFFER, natras->texid);
+#ifdef LIBRW_PS4
+		// the format that worked for the main FBO (GLES 2.0)
+		glRenderbufferStorage(GL_RENDERBUFFER, glGlobals.depthFormat, raster->width, raster->height);
+		glBindRenderbuffer(GL_RENDERBUFFER, 0);
+#else
 		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, raster->width, raster->height);
+#endif
 	}else{
 		// TODO: set/check width, height, depth, format?
 		natras->internalFormat = GL_DEPTH_STENCIL;
@@ -317,13 +394,19 @@ allocateDXT(Raster *raster, int32 dxt, int32 numLevels, bool32 hasAlpha)
 	if(natras->autogenMipmap)
 		natras->numLevels = 1;
 
+	initLevelTracking(raster, natras);
 	glGenTextures(1, &natras->texid);
 	uint32 prev = bindTexture(natras->texid);
+#ifndef LIBRW_PS4
+	// (GLES: compressed levels are only defined by glCompressedTexImage2D)
 	glTexImage2D(GL_TEXTURE_2D, 0, natras->internalFormat,
 	             raster->width, raster->height,
 	             0, natras->format, natras->type, nil);
+#endif
 	// TODO: allocate other levels...probably
+#ifndef LIBRW_PS4
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, natras->numLevels-1);
+#endif
 	natras->filterMode = 0;
 	natras->addressU = 0;
 	natras->addressV = 0;
@@ -508,8 +591,27 @@ assert(natras->format == GL_RGBA);
 		px = (uint8*)rwMalloc(allocSz, MEMDUR_EVENT | ID_DRIVER);
 		assert(raster->pixels == nil);
 		raster->pixels = px;
+#ifdef LIBRW_PS4
+		{
+			// GLES 2.0: read RGBA (the one format always allowed) from the
+			// main FBO, then pack to RGB in place
+			uint32 prevfb = glGlobals.mainFbo;
+			bindFramebuffer(0);
+			uint8 *rgba = (uint8*)rwMalloc(raster->width*raster->height*4, MEMDUR_FUNCTION | ID_DRIVER);
+			glPixelStorei(GL_PACK_ALIGNMENT, 1);
+			glReadPixels(0, 0, raster->width, raster->height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+			for(int32 p = 0; p < raster->width*raster->height; p++){
+				px[p*3+0] = rgba[p*4+0];
+				px[p*3+1] = rgba[p*4+1];
+				px[p*3+2] = rgba[p*4+2];
+			}
+			rwFree(rgba);
+			(void)prevfb;
+		}
+#else
 		glReadBuffer(GL_BACK);
 		glReadPixels(0, 0, raster->width, raster->height, GL_RGB, GL_UNSIGNED_BYTE, px);
+#endif
 
 		raster->privateFlags = lockMode;
 		break;
@@ -551,12 +653,26 @@ rasterUnlock(Raster *raster, int32 level)
 				}
 			}else{
 				glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-				glTexImage2D(GL_TEXTURE_2D, level, natras->internalFormat,
+				glTexImage2D(GL_TEXTURE_2D, level, texInternalFormat(natras),
 					     raster->width, raster->height,
 					     0, natras->format, natras->type, raster->pixels);
 			}
+			levelUploaded(raster, natras, level);
+#ifdef LIBRW_PS4
+			// GLES 2.0 can't generate mipmaps for NPOT textures without
+			// the extension (and not at all for compressed ones)
+			if(level == 0 && natras->autogenMipmap){
+				if(!natras->isCompressed && (!natras->npot || gl3Caps.npotSupported))
+					glGenerateMipmap(GL_TEXTURE_2D);
+				else{
+					natras->autogenMipmap = 0;
+					natras->filterMode = 0;
+				}
+			}
+#else
 			if(level == 0 && natras->autogenMipmap)
 				glGenerateMipmap(GL_TEXTURE_2D);
+#endif
 			bindTexture(prev);
 		}
 		break;
@@ -850,7 +966,7 @@ destroyNativeRaster(void *object, int32 offset, int32)
 			Gl3Raster *oldfb = GETGL3RASTEREXT(natras->fboMate);
 			if(oldfb->fbo){
 				bindFramebuffer(oldfb->fbo);
-				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+				detachZbuffer();
 			}
 			oldfb->fboMate = nil;
 		}

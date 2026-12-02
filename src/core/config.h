@@ -169,7 +169,7 @@ enum Config {
 #define GTA_VERSION	GTAVC_PC_11
 
 // Enable configuration for handheld console ports
-#if defined(__SWITCH__) || defined(PSP2)
+#if defined(__SWITCH__) || defined(PSP2) || defined(__PS4__)
 	#define GTA_HANDHELD
 #endif
 
@@ -500,6 +500,19 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
 
 #ifdef __SWITCH__
 	#define USE_UNNAMED_SEM // named semaphores are unsupported on the switch
+#endif
+
+#ifdef __PS4__
+	// PS4: the streaming reader is src/skel/ps4/ps4_cdstream.cpp (a pthread
+	// mutex/cond reader thread, no semaphores and no signals), so there is
+	// no flushing by SIGUSR1.
+	#undef FLUSHABLE_STREAMING
+	#undef ONE_THREAD_PER_CHANNEL
+	// Piglet's default framebuffer has no multisampling.
+	#undef MULTISAMPLING
+	// MP3 and the radio's ADF are decoded with minimp3 (no libmpg123 on PS4)
+	#undef AUDIO_OAL_USE_MPG123
+	#define AUDIO_OAL_USE_MINIMP3
 #endif
 
 #endif // VANILLA_DEFINES

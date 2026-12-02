@@ -1,0 +1,691 @@
+// ps4.cpp -- reVC's platform skeleton for the PS4 (OpenOrbis homebrew):
+// start-up, the RenderWare (librw) device, the main loop. Modelled on the
+// SDL2 skeleton (src/skel/sdl2/sdl2.cpp); the PS4 parts are in the other
+// files of this folder.
+
+#if defined RW_GL3 && defined LIBRW_PS4
+
+long _dwOperatingSystemVersion;
+
+#include <errno.h>
+#include <locale.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <pthread.h>
+
+#include "common.h"
+#include "rwcore.h"
+#include "skeleton.h"
+#include "platform.h"
+#include "crossplatform.h"
+
+#include "main.h"
+#include "FileMgr.h"
+#include "Text.h"
+#include "Pad.h"
+#include "Timer.h"
+#include "DMAudio.h"
+#include "ControllerConfig.h"
+#include "Frontend.h"
+#include "Game.h"
+#include "PCSave.h"
+#include "MemoryCard.h"
+#include "Sprite2d.h"
+#include "AnimViewer.h"
+#include "Font.h"
+#include "MemoryMgr.h"
+
+#include <orbis/libkernel.h>
+#include <orbis/SystemService.h>
+#include <orbis/UserService.h>
+#include <orbis/Sysmodule.h>
+
+#include "ps4_platform.h"
+
+#define MAX_SUBSYSTEMS		(16)
+
+rw::EngineOpenParams openParams;
+
+static RwBool		  ForegroundApp = TRUE;
+static RwBool		  RwInitialised = FALSE;
+
+static RwSubSystemInfo GsubSysInfo[MAX_SUBSYSTEMS];
+static RwInt32		GnumSubSystems = 0;
+static RwInt32		GcurSel = 0, GcurSelVM = 0;
+
+static RwBool useDefault;
+static RwBool defaultFullscreenRes = FALSE;
+
+static psGlobalType PsGlobal;
+
+#define PSGLOBAL(var) (((psGlobalType *)(RsGlobal.ps))->var)
+
+size_t _dwMemAvailPhys;
+RwUInt32 gGameState;
+
+static char gUserFilesFolder[512];
+
+/*
+ *****************************************************************************
+ */
+void _psCreateFolder(const char *path)
+{
+	PS4_MakeDirs(path);
+}
+
+const char *_psGetUserFilesFolder()
+{
+	// saves and settings, in the game folder (an absolute path: the working
+	// directory changes all the time)
+	if(gUserFilesFolder[0] == '\0'){
+		snprintf(gUserFilesFolder, sizeof(gUserFilesFolder), "%s/userfiles", PS4_GetGameRoot());
+		_psCreateFolder(gUserFilesFolder);
+	}
+	return gUserFilesFolder;
+}
+
+RwBool
+psCameraBeginUpdate(RwCamera *camera)
+{
+	if(!RwCameraBeginUpdate(Scene.camera)){
+		ForegroundApp = FALSE;
+		RsEventHandler(rsACTIVATE, (void *)FALSE);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+void
+psCameraShowRaster(RwCamera *camera)
+{
+#ifdef LEGACY_MENU_OPTIONS
+	if(FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
+#else
+	if(FrontEndMenuManager.m_PrefsFrameLimiter || FrontEndMenuManager.m_bMenuActive)
+#endif
+		RwCameraShowRaster(camera, PSGLOBAL(window), rwRASTERFLIPWAITVSYNC);
+	else
+		RwCameraShowRaster(camera, PSGLOBAL(window), rwRASTERFLIPDONTWAIT);
+}
+
+RwImage *
+psGrabScreen(RwCamera *pCamera)
+{
+	rw::Image *image = RwCameraGetRaster(pCamera)->toImage();
+	if(image){
+		image->removeMask();
+		return image;
+	}
+	return nil;
+}
+
+// milliseconds. sceKernelGetProcessTime (µs): the libc clock ids of the
+// toolchain's headers are Linux's, not the PS4 kernel's
+double
+psTimer(void)
+{
+	return (double)sceKernelGetProcessTime() / 1000.0;
+}
+
+void
+psMouseSetPos(RwV2d *pos)
+{
+	PSGLOBAL(lastMousePos.x) = (RwInt32)pos->x;
+	PSGLOBAL(lastMousePos.y) = (RwInt32)pos->y;
+}
+
+RwMemoryFunctions*
+psGetMemoryFunctions(void)
+{
+#ifdef USE_CUSTOM_ALLOCATOR
+	return &memFuncs;
+#else
+	return nil;
+#endif
+}
+
+RwBool
+psInstallFileSystem(void)
+{
+	return TRUE;
+}
+
+RwBool
+psNativeTextureSupport(void)
+{
+	return TRUE;
+}
+
+RwBool
+psInitialize(void)
+{
+	PsGlobal.lastMousePos.x = PsGlobal.lastMousePos.y = 0.0f;
+	RsGlobal.ps = &PsGlobal;
+	PsGlobal.fullScreen = TRUE;
+	PsGlobal.cursorIsInWindow = FALSE;
+	PsGlobal.joy1id = -1;
+	PsGlobal.joy2id = -1;
+
+	CFileMgr::Initialise();
+
+	C_PcSave::SetSaveDirectory(_psGetUserFilesFolder());
+
+	InitialiseLanguage();
+
+	gGameState = GS_START_UP;
+	TRACE("gGameState = GS_START_UP");
+	_dwOperatingSystemVersion = OS_WINXP; // To fool other classes
+
+	FrontEndMenuManager.LoadSettings();
+
+	size_t total = 0, used = 0;
+	PS4_MemStats(&total, &used);
+	_dwMemAvailPhys = total - used;
+	PS4_Log("[mem] heap %zu MB, %zu MB used", total>>20, used>>20);
+
+	TheText.Unload();
+
+	return TRUE;
+}
+
+void
+psTerminate(void)
+{
+}
+
+static RwChar **_VMList;
+
+RwInt32 _psGetNumVideModes()
+{
+	return RwEngineGetNumVideoModes();
+}
+
+RwBool _psFreeVideoModeList()
+{
+	RwInt32 numModes = _psGetNumVideModes();
+	if(_VMList == nil)
+		return TRUE;
+	for(RwInt32 i = 0; i < numModes; i++)
+		RwFree(_VMList[i]);
+	RwFree(_VMList);
+	_VMList = nil;
+	return TRUE;
+}
+
+RwChar **_psGetVideoModeList()
+{
+	if(_VMList != nil)
+		return _VMList;
+	RwInt32 numModes = RwEngineGetNumVideoModes();
+	_VMList = (RwChar **)RwCalloc(numModes, sizeof(RwChar*));
+	for(RwInt32 i = 0; i < numModes; i++){
+		RwVideoMode vm;
+		RwEngineGetVideoModeInfo(&vm, i);
+		_VMList[i] = (RwChar*)RwCalloc(100, sizeof(RwChar));
+		rwsprintf(_VMList[i], "%d X %d X %d", vm.width, vm.height, vm.depth);
+	}
+	return _VMList;
+}
+
+void _psSelectScreenVM(RwInt32 videoMode)
+{
+	RwTexDictionarySetCurrent(nil);
+	FrontEndMenuManager.UnloadTextures();
+	if(!_psSetVideoMode(RwEngineGetCurrentSubSystem(), videoMode)){
+		RsGlobal.quit = TRUE;
+		PS4_Log("ERROR: Failed to select new screen resolution");
+	}else
+		FrontEndMenuManager.LoadAllTextures();
+}
+
+RwBool IsForegroundApp()
+{
+	return !!ForegroundApp;
+}
+
+// One device (Piglet), one video mode: 1920x1080 (the PS4 scales it to the TV)
+RwBool
+psSelectDevice()
+{
+	RwVideoMode vm;
+
+	if(!useDefault){
+		GnumSubSystems = RwEngineGetNumSubSystems();
+		if(!GnumSubSystems)
+			return FALSE;
+		GnumSubSystems = (GnumSubSystems > MAX_SUBSYSTEMS) ? MAX_SUBSYSTEMS : GnumSubSystems;
+		for(RwInt32 i = 0; i < GnumSubSystems; i++)
+			RwEngineGetSubSystemInfo(&GsubSysInfo[i], i);
+		GcurSel = 0;
+	}
+	if(!RwEngineSetSubSystem(GcurSel))
+		return FALSE;
+#ifdef IMPROVED_VIDEOMODE
+	FrontEndMenuManager.m_nPrefsSubsystem = GcurSel;
+#endif
+
+	GcurSelVM = 0;
+	RwEngineGetVideoModeInfo(&vm, GcurSelVM);
+
+#ifdef IMPROVED_VIDEOMODE
+	FrontEndMenuManager.m_nPrefsWidth = vm.width;
+	FrontEndMenuManager.m_nPrefsHeight = vm.height;
+	FrontEndMenuManager.m_nPrefsDepth = vm.depth;
+	FrontEndMenuManager.m_nPrefsWindowed = 0;
+	FrontEndMenuManager.m_nSelectedScreenMode = 0;
+#endif
+	FrontEndMenuManager.m_nDisplayVideoMode = GcurSelVM;
+	FrontEndMenuManager.m_nPrefsVideoMode = GcurSelVM;
+
+	if(!useDefault)
+		FrontEndMenuManager.m_nCurrOption = 0;
+
+	if(!RwEngineSetVideoMode(GcurSelVM))
+		return FALSE;
+
+	RsGlobal.maximumWidth = vm.width;
+	RsGlobal.maximumHeight = vm.height;
+	RsGlobal.width = vm.width;
+	RsGlobal.height = vm.height;
+	PSGLOBAL(fullScreen) = TRUE;
+	return TRUE;
+}
+
+void _InputInitialiseJoys()
+{
+	PSGLOBAL(joy1id) = 0;	// the DualShock 4 of the user who started the game
+	PSGLOBAL(joy2id) = -1;
+	ControlsManager.InitDefaultControlConfigJoyPad(GLFW_GAMEPAD_BUTTON_LAST+1);
+}
+
+long _InputInitialiseMouse(bool exclusive)
+{
+	return 0;
+}
+
+void _InputShutdownMouse()
+{
+}
+
+bool _InputMouseNeedsExclusive()
+{
+	return false;
+}
+
+void _InputTranslateShiftKeyUpDown(RsKeyCodes *rs)
+{
+}
+
+void psPostRWinit(void)
+{
+	_InputInitialiseJoys();
+	_InputInitialiseMouse(false);
+	CPad::GetPad(0)->Clear(true);
+	CPad::GetPad(1)->Clear(true);
+}
+
+RwBool _psSetVideoMode(RwInt32 subSystem, RwInt32 videoMode)
+{
+	RwInitialised = FALSE;
+	RsEventHandler(rsRWTERMINATE, nil);
+
+	GcurSel = subSystem;
+	GcurSelVM = videoMode;
+	useDefault = TRUE;
+
+	if(RsEventHandler(rsRWINITIALIZE, &openParams) == rsEVENTERROR)
+		return FALSE;
+
+	RwInitialised = TRUE;
+	useDefault = FALSE;
+
+	RwRect r;
+	r.x = 0;
+	r.y = 0;
+	r.w = RsGlobal.maximumWidth;
+	r.h = RsGlobal.maximumHeight;
+	RsEventHandler(rsCAMERASIZE, &r);
+
+	psPostRWinit();
+	return TRUE;
+}
+
+// the language of the PS4's system settings
+void InitialiseLanguage()
+{
+	int32_t sysLang = ORBIS_SYSTEM_PARAM_LANG_ENGLISH_US;
+	sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG, &sysLang);
+	PS4_Log("[lang] system language %d", sysLang);
+
+	CGame::nastyGame = true;
+	FrontEndMenuManager.m_PrefsAllowNastyGame = true;
+	CGame::germanGame = false;
+	CGame::frenchGame = false;
+	CGame::noProstitutes = false;
+
+	switch(sysLang){
+	case ORBIS_SYSTEM_PARAM_LANG_FRENCH:
+	case ORBIS_SYSTEM_PARAM_LANG_FRENCH_CA:
+		FrontEndMenuManager.OS_Language = LANG_FRENCH;
+		FrontEndMenuManager.m_PrefsLanguage = CMenuManager::LANGUAGE_FRENCH;
+		break;
+	case ORBIS_SYSTEM_PARAM_LANG_GERMAN:
+		FrontEndMenuManager.OS_Language = LANG_GERMAN;
+		FrontEndMenuManager.m_PrefsLanguage = CMenuManager::LANGUAGE_GERMAN;
+		break;
+	case ORBIS_SYSTEM_PARAM_LANG_SPANISH:
+	case ORBIS_SYSTEM_PARAM_LANG_SPANISH_LA:
+		FrontEndMenuManager.OS_Language = LANG_SPANISH;
+		FrontEndMenuManager.m_PrefsLanguage = CMenuManager::LANGUAGE_SPANISH;
+		break;
+	case ORBIS_SYSTEM_PARAM_LANG_ITALIAN:
+		FrontEndMenuManager.OS_Language = LANG_ITALIAN;
+		FrontEndMenuManager.m_PrefsLanguage = CMenuManager::LANGUAGE_ITALIAN;
+		break;
+	default:
+		FrontEndMenuManager.OS_Language = LANG_ENGLISH;
+		FrontEndMenuManager.m_PrefsLanguage = CMenuManager::LANGUAGE_AMERICAN;
+		break;
+	}
+
+	setlocale(LC_CTYPE, "C");
+	setlocale(LC_COLLATE, "C");
+	setlocale(LC_NUMERIC, "C");
+
+	TheText.Unload();
+	TheText.Load();
+}
+
+void HandleExit()
+{
+}
+
+/*
+ *****************************************************************************
+ * the game
+ *****************************************************************************
+ */
+static int
+GameMain(void)
+{
+	RwV2d pos;
+
+	if(RsEventHandler(rsINITIALIZE, nil) == rsEVENTERROR){
+		PS4_FatalError("Start-up error", "The game couldn't initialise (rsINITIALIZE).");
+	}
+
+	openParams.width = RsGlobal.maximumWidth;
+	openParams.height = RsGlobal.maximumHeight;
+	openParams.windowtitle = RsGlobal.appName;
+	openParams.window = &PSGLOBAL(window);
+
+	ControlsManager.MakeControllerActionsBlank();
+	ControlsManager.InitDefaultControlConfiguration();
+
+	if(rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams)){
+		RsEventHandler(rsTERMINATE, nil);
+		PS4_FatalError("Graphics error", "RenderWare (librw) couldn't start on the PS4's graphics driver. See the log for the details.");
+	}
+
+	psPostRWinit();
+
+	ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
+
+	{
+		RwRect r;
+		r.x = 0;
+		r.y = 0;
+		r.w = RsGlobal.maximumWidth;
+		r.h = RsGlobal.maximumHeight;
+		RsEventHandler(rsCAMERASIZE, &r);
+	}
+
+	{
+		CFileMgr::SetDirMyDocuments();
+#ifdef LOAD_INI_SETTINGS
+		int connectedPadButtons = ControlsManager.ms_padButtonsInited;
+#endif
+		int32 gta3set = CFileMgr::OpenFile("gta_vc.set", "r");
+		if(gta3set){
+			ControlsManager.LoadSettings(gta3set);
+			CFileMgr::CloseFile(gta3set);
+		}
+		CFileMgr::SetDir("");
+#ifdef LOAD_INI_SETTINGS
+		LoadINIControllerSettings();
+		if(connectedPadButtons != 0)
+			ControlsManager.InitDefaultControlConfigJoyPad(connectedPadButtons);
+		SaveINISettings();
+		SaveINIControllerSettings();
+#endif
+	}
+
+	while(TRUE){
+		RwInitialised = TRUE;
+
+		pos.x = RsGlobal.maximumWidth * 0.5f;
+		pos.y = RsGlobal.maximumHeight * 0.5f;
+		RsMouseSetPos(&pos);
+
+		while(!RsGlobal.quit && !FrontEndMenuManager.m_bWantToRestart){
+			if(ForegroundApp){
+				switch(gGameState){
+				case GS_START_UP:
+					gGameState = GS_INIT_ONCE;
+					TRACE("gGameState = GS_INIT_ONCE");
+					break;
+
+				case GS_INIT_LOGO_MPEG:
+				case GS_LOGO_MPEG:
+				case GS_INIT_INTRO_MPEG:
+				case GS_INTRO_MPEG:
+					gGameState = GS_INIT_ONCE;
+					break;
+
+				case GS_INIT_ONCE:
+					LoadingScreen(nil, nil, "loadsc0");
+					if(!CGame::InitialiseOnceAfterRW())
+						RsGlobal.quit = TRUE;
+					gGameState = GS_INIT_FRONTEND;
+					TRACE("gGameState = GS_INIT_FRONTEND;");
+					break;
+
+				case GS_INIT_FRONTEND:
+					LoadingScreen(nil, nil, "loadsc0");
+					FrontEndMenuManager.m_bGameNotLoaded = true;
+					FrontEndMenuManager.m_bStartUpFrontEndRequested = true;
+					if(defaultFullscreenRes){
+						defaultFullscreenRes = FALSE;
+						FrontEndMenuManager.m_nPrefsVideoMode = GcurSelVM;
+						FrontEndMenuManager.m_nDisplayVideoMode = GcurSelVM;
+					}
+					gGameState = GS_FRONTEND;
+					TRACE("gGameState = GS_FRONTEND;");
+					break;
+
+				case GS_FRONTEND:
+					RsEventHandler(rsFRONTENDIDLE, nil);
+					if(!FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_bWantToLoad){
+						gGameState = GS_INIT_PLAYING_GAME;
+						TRACE("gGameState = GS_INIT_PLAYING_GAME;");
+					}
+					if(FrontEndMenuManager.m_bWantToLoad){
+						InitialiseGame();
+						FrontEndMenuManager.m_bGameNotLoaded = false;
+						gGameState = GS_PLAYING_GAME;
+						TRACE("gGameState = GS_PLAYING_GAME;");
+					}
+					break;
+
+				case GS_INIT_PLAYING_GAME:
+					InitialiseGame();
+					FrontEndMenuManager.m_bGameNotLoaded = false;
+					gGameState = GS_PLAYING_GAME;
+					TRACE("gGameState = GS_PLAYING_GAME;");
+					break;
+
+				case GS_PLAYING_GAME:
+				{
+					float ms = (float)CTimer::GetCurrentTimeInCycles() / (float)CTimer::GetCyclesPerMillisecond();
+					if(RwInitialised){
+						if(!FrontEndMenuManager.m_PrefsFrameLimiter || (1000.0f / (float)RsGlobal.maxFPS) < ms)
+							RsEventHandler(rsIDLE, (void *)TRUE);
+						else
+							sceKernelUsleep(500);	// don't spin at full speed waiting for the frame
+					}
+					break;
+				}
+				}
+			}else{
+				if(RwCameraBeginUpdate(Scene.camera)){
+					RwCameraEndUpdate(Scene.camera);
+					ForegroundApp = TRUE;
+					RsEventHandler(rsACTIVATE, (void *)TRUE);
+				}
+			}
+		}
+
+		RwInitialised = FALSE;
+		FrontEndMenuManager.UnloadTextures();
+		if(!FrontEndMenuManager.m_bWantToRestart)
+			break;
+
+		CPad::ResetCheats();
+		CPad::StopPadsShaking();
+		DMAudio.ChangeMusicMode(MUSICMODE_DISABLE);
+		CTimer::Stop();
+
+		if(FrontEndMenuManager.m_bWantToLoad){
+			CGame::ShutDownForRestart();
+			CGame::InitialiseWhenRestarting();
+			DMAudio.ChangeMusicMode(MUSICMODE_GAME);
+			LoadSplash(GetLevelSplashScreen(CGame::currLevel));
+			FrontEndMenuManager.m_bWantToLoad = false;
+		}else{
+			if(gGameState == GS_PLAYING_GAME)
+				CGame::ShutDown();
+			CTimer::Stop();
+			if(FrontEndMenuManager.m_bFirstTime == true){
+				gGameState = GS_INIT_FRONTEND;
+				TRACE("gGameState = GS_INIT_FRONTEND;");
+			}else{
+				gGameState = GS_INIT_PLAYING_GAME;
+				TRACE("gGameState = GS_INIT_PLAYING_GAME;");
+			}
+		}
+
+		FrontEndMenuManager.m_bFirstTime = false;
+		FrontEndMenuManager.m_bWantToRestart = false;
+	}
+
+	if(gGameState == GS_PLAYING_GAME)
+		CGame::ShutDown();
+
+	DMAudio.Terminate();
+	_psFreeVideoModeList();
+	RsEventHandler(rsRWTERMINATE, nil);
+	RsEventHandler(rsTERMINATE, nil);
+	return 0;
+}
+
+/*
+ *****************************************************************************
+ * start-up
+ *****************************************************************************
+ */
+
+// system modules, from the sandbox's /common/lib (as ioQuake3-PS4)
+static void
+LoadSystemModules(void)
+{
+	static const char *modules[] = {
+		"libSceSysCore",
+		"libSceMbus",
+		"libSceIpmi",
+		"libSceSystemService",
+		"libSceUserService",
+		"libSceAudioOut",
+		"libScePad",
+		"libSceVideoOut",
+	};
+	char path[256];
+	const char *sw = sceKernelGetFsSandboxRandomWord();
+	for(size_t i = 0; i < sizeof(modules)/sizeof(modules[0]); i++){
+		if(sw)
+			snprintf(path, sizeof(path), "/%s/common/lib/%s.sprx", sw, modules[i]);
+		else
+			snprintf(path, sizeof(path), "/system/common/lib/%s.sprx", modules[i]);
+		int ret = 0;
+		int handle = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &ret);
+		PS4_Log("[sys] %s: 0x%08x", modules[i], (unsigned)handle);
+	}
+}
+
+extern "C" void
+PS4_Exit(int code)
+{
+	PS4_Log("[exit] %d", code);
+	PS4_LogFlush();
+	exit(code);
+}
+
+// The game runs on a thread of its own with a big stack: the main thread's
+// stack is the firmware's default, the game was made for the PC's 1 MB+
+#define GAME_STACK_SIZE (8*1024*1024)
+
+static void*
+GameThread(void *)
+{
+	// the GL context is made in this thread (PS4GL_Init): all of EGL/GL is
+	// used from here only
+	if(!PS4GL_Init(NULL, NULL)){
+		char msg[1024];
+		snprintf(msg, sizeof(msg), "The PS4's graphics driver (Piglet) couldn't be started.\n\n%s", PS4GL_GetError());
+		PS4_FatalError("Graphics error", msg);
+	}
+	if(!PS4_RunSetupScreen())
+		PS4_Exit(0);
+
+	PS4_Log("[main] game folder: %s", PS4_GetGameRoot());
+	PS4_LogFlush();
+	GameMain();
+	PS4_Exit(0);
+	return nil;
+}
+
+int
+main(int argc, char *argv[])
+{
+	int memErr = PS4_MemInit();
+
+	PS4_LogOpen(PS4_DATA_DIR);
+	PS4_Log("reVC for PS4 (%s %s)", __DATE__, __TIME__);
+	PS4_Log("[mem] heap: %s, %zu MB (error 0x%08x)", memErr == 0 ? "ok" : "FAILED",
+		PS4_MemSize()>>20, (unsigned)PS4_MemLastError());
+
+	LoadSystemModules();
+	sceSystemServiceHideSplashScreen();
+	{
+		OrbisUserServiceInitializeParams params;
+		memset(&params, 0, sizeof(params));
+		params.priority = 700;
+		sceUserServiceInitialize(&params);
+	}
+	PS4_PadInit();
+
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, GAME_STACK_SIZE);
+	pthread_t thread;
+	int ret = pthread_create(&thread, &attr, GameThread, nil);
+	pthread_attr_destroy(&attr);
+	if(ret != 0){
+		PS4_Log("[main] the game thread wasn't created (%d): the game runs on the main thread", ret);
+		GameThread(nil);
+	}else
+		pthread_join(thread, nil);
+	PS4_Exit(0);
+	return 0;
+}
+
+#endif

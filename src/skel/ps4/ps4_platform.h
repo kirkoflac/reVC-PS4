@@ -1,0 +1,76 @@
+// ps4_platform.h -- the PS4 layer of reVC-PS4 (src/skel/ps4).
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+// Where the game looks for its data (the first one with the files wins), and
+// where the log, settings and saves go when no data was found yet.
+#define PS4_DATA_DIR "/data/reVC"
+// reVC's own files (button icons, updated texts ...), inside the PKG
+#define PS4_BUNDLE_DIR "/app0/gamefiles"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ps4_mem.c
+int PS4_MemInit(void);
+size_t PS4_MemSize(void);
+int PS4_MemLastError(void);
+void PS4_MemStats(size_t *total, size_t *used);
+
+// ps4_log.cpp
+void PS4_LogOpen(const char *dir);
+void PS4_Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void PS4_LogFlush(void);
+
+// ps4_fs.cpp
+#define PS4_MAX_ROOTS 10
+struct PS4RootCheck {
+	char root[256];
+	int present;		// the folder exists
+	int found;		// required files found
+	int total;		// required files
+	unsigned missingMask;	// bit i: PS4_RequiredFile(i) not found
+};
+int PS4_NumRequiredFiles(void);
+const char *PS4_RequiredFile(int i);	// relative path, e.g. "models/gta3.img"
+const char *PS4_RequiredFileDesc(int i);
+// checks every candidate folder; returns the index of the one to use (all
+// files there) or -1, and fills checks[PS4_MAX_ROOTS]
+int PS4_CheckGameRoots(struct PS4RootCheck *checks, int *numChecks);
+void PS4_SetGameRoot(const char *root);
+const char *PS4_GetGameRoot(void);	// "" before PS4_SetGameRoot
+int PS4_FileExistsCI(const char *root, const char *rel);	// case-insensitive
+void PS4_MakeDirs(const char *path);
+
+// ps4_gl.cpp (and ps4_glfw.h for librw)
+int PS4GL_Init(int *width, int *height);
+void PS4GL_SwapBuffers(void);
+int PS4GL_HaveShaderCompiler(void);
+void *PS4GL_GetProcAddress(const char *name);
+void PS4GL_ShaderError(const char *what, const char *log);
+const char *PS4GL_GetError(void);
+const char *PS4GL_GetShaccPathsTried(void);
+
+// ps4_input.cpp
+void PS4_PadInit(void);
+// buttons now (ORBIS_PAD_BUTTON_*), 0 without a pad
+uint32_t PS4_PadButtons(void);
+void PS4_PadRead(void);
+void PS4_PadVibrate(int large, int small);
+
+// ps4_ui.cpp
+// the start-up screen while the game files or the shader compiler are
+// missing; returns 1 when everything is there, 0 when the user quits
+int PS4_RunSetupScreen(void);
+// an error on screen (or a system dialog if there's no graphics), then exits
+void PS4_FatalError(const char *title, const char *message) __attribute__((noreturn));
+
+// ps4.cpp
+void PS4_Exit(int code) __attribute__((noreturn));
+
+#ifdef __cplusplus
+}
+#endif

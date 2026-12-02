@@ -542,6 +542,8 @@ CMenuManager::CMenuManager()
 #ifdef GAMEPAD_MENU
 #ifdef __SWITCH__
 	m_PrefsControllerType = CONTROLLER_NINTENDO_SWITCH;
+#elif defined(__PS4__)
+	m_PrefsControllerType = CONTROLLER_DUALSHOCK4;
 #else
 	m_PrefsControllerType = CONTROLLER_XBOXONE;
 #endif

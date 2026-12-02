@@ -65,8 +65,13 @@ void mychdir(char const *path)
 #define mychdir chdir
 #endif
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__PS4__)
 static char bundledGameFilesDir[FILEMGR_PATH_SIZE] = {'\0'};
+#endif
+#ifdef __PS4__
+#include "ps4_platform.h"
+#endif
+#ifdef __APPLE__
 
 static bool
 GameFileExists(const char *root, const char *name)
@@ -215,7 +220,7 @@ myfopen(const char *filename, const char *mode)
 	int fd;
 	char realmode[10], *p;
 	const char *openPath = filename;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__PS4__)
 	char bundledPath[FILEMGR_PATH_SIZE];
 	if(mode[0] == 'r' && strchr(mode, '+') == nil &&
 	   CFileMgr::ResolveBundledGameFile(filename, bundledPath, sizeof(bundledPath)))
@@ -372,6 +377,12 @@ CFileMgr::Initialise(void)
 		strcat(ms_rootDirName, "/");
         debug("Android: Root Dir: %s\n", ms_rootDirName);
 	}
+#elif defined(__PS4__)
+	// the game folder found at start-up (ps4_fs.cpp), reVC's own files in the PKG
+	snprintf(bundledGameFilesDir, sizeof(bundledGameFilesDir), "%s", PS4_BUNDLE_DIR);
+	snprintf(ms_rootDirName, sizeof(ms_rootDirName), "%s/", PS4_GetGameRoot());
+	strcpy(ms_dirName, ms_rootDirName);
+	mychdir(ms_rootDirName);
 #elif defined(__APPLE__)
 	FindBundledGameFiles(bundledGameFilesDir, sizeof(bundledGameFilesDir));
 	if(ms_rootDirName[0] == '\0' && !FindGameRoot(ms_rootDirName, sizeof(ms_rootDirName)))
@@ -387,7 +398,7 @@ CFileMgr::Initialise(void)
 bool
 CFileMgr::ResolveBundledGameFile(const char *file, char *path, size_t pathSize)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__PS4__)
 	const char *rootDir = CFileMgr::GetRootDirName();
 	if(bundledGameFilesDir[0] == '\0' || rootDir[0] == '\0' ||
 	   file[0] == '\0' || file[0] == '/' || file[0] == '\\')

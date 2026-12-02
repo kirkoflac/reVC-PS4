@@ -26,6 +26,8 @@ struct DisplayMode
 {
 #ifdef LIBRW_SDL2
 	SDL_DisplayMode mode;
+#elif defined(LIBRW_PS4)
+	struct { int width, height; } mode;
 #else
 	GLFWvidmode mode;
 #endif
@@ -42,6 +44,18 @@ struct GlGlobals
 
 	int numDisplays;
 	int currentDisplay;
+#elif defined(LIBRW_PS4)
+	GLFWwindow **pWindow;
+	GLFWwindow *window;
+
+	// Piglet's default framebuffer has no depth buffer: everything the
+	// game draws to the screen goes to this FBO, and showRaster draws it
+	// to the default framebuffer.
+	uint32 mainFbo, mainColorTex, mainDepthRb, mainStencilRb;
+	uint32 blitProgram, blitVbo;
+	int32 blitPosLoc, blitTexLoc;
+	bool32 packedDepthStencil;
+	uint32 depthFormat;	// of the main FBO and the ZBUFFER rasters
 #else
 	GLFWwindow **pWindow;
 	GLFWwindow *window;
@@ -64,6 +78,8 @@ struct GlGlobals
 };
 
 extern GlGlobals glGlobals;
+void attachZbuffer(uint32 texid);
+void detachZbuffer(void);
 #endif
 
 Raster *rasterCreate(Raster *raster);

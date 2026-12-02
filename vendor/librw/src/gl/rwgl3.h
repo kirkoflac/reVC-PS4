@@ -2,6 +2,8 @@
 #include "glad/glad.h"
 #ifdef LIBRW_SDL2
 #include <SDL.h>
+#elif defined(LIBRW_PS4)
+#include "ps4_glfw.h"
 #else
 #include <GLFW/glfw3.h>
 #endif
@@ -259,6 +261,11 @@ struct Gl3Raster
 	bool hasAlpha;
 	bool autogenMipmap;
 	int8 numLevels;
+	// GLES 2.0 (PS4): levels uploaded so far (bit per level), whether they
+	// make a complete mip chain, and whether the size isn't a power of two
+	uint16 levelsDefined;
+	bool mipComplete;
+	bool npot;
 	// cached filtermode and addressing
 	uint8 filterMode;
 	uint8 addressU;
@@ -276,6 +283,7 @@ struct Gl3Caps
 	int glversion;
 	bool dxtSupported;
 	bool astcSupported;	// not used yet
+	bool npotSupported;	// GL_OES_texture_npot (PS4/GLES 2.0)
 	float maxAnisotropy;
 };
 extern Gl3Caps gl3Caps;
