@@ -72,7 +72,9 @@ include $(CURDIR)/openal.mk
 #---------------------------------------------------------------------------------
 TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
   -isysroot $(TC) -isystem $(TC)/include
-COMMON_FLAGS := $(TARGET_FLAGS) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
+# PIGLET_CONFIG=0: no scePigletSetConfigurationVSH (as sm64-port's PS4 branch)
+PIGLET_CONFIG ?= 1
+COMMON_FLAGS := $(TARGET_FLAGS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
   -D__PS4__ -D__ORBIS__ -DLIBRW -DRW_GL3 -DLIBRW_PS4 -DAUDIO_OAL -DAL_LIBTYPE_STATIC \
   -DUSE_OUR_VERSIONING -Wno-everything
 ifeq ($(DEBUG),1)
@@ -131,7 +133,7 @@ GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo un
 GIT_DIRTY := $(shell git -C $(ROOT) diff --quiet HEAD -- src ps4/Makefile 2>/dev/null || echo +)
 $(OBJDIR)/GitSHA1.o: FORCE
 	@mkdir -p $(OBJDIR)
-	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) gde attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
+	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) gde attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER) pglconfig $(PIGLET_CONFIG)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
 	@$(CXX) $(CXX_STD) $(GAME_FLAGS) -c $(OBJDIR)/GitSHA1.cpp -o $@
 FORCE:
 

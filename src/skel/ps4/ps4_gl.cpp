@@ -107,8 +107,14 @@ PS4GL_Init(int *width, int *height)
 	cfg.dbgPosCmd_0x48 = 0;
 	cfg.dbgPosCmd_0x4C = 0;
 	cfg.unk_0x5C = 2;
+#if PS4_PIGLET_CONFIG
 	bool cfgOk = scePigletSetConfigurationVSH(&cfg);
 	PS4_Log("[gl] scePigletSetConfigurationVSH: %s", cfgOk ? "ok" : "FAILED (going on)");
+#else
+	// as sm64-port's PS4 branch (hardware): Piglet's own defaults
+	(void)cfg;
+	PS4_Log("[gl] scePigletSetConfigurationVSH: not called (Piglet's defaults)");
+#endif
 
 	{
 		size_t d, f;
