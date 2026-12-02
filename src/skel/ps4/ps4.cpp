@@ -629,7 +629,10 @@ PS4_Exit(int code)
 	// back to the home screen, as ioQuake3-PS4 (hardware verified); exit()
 	// if that returns
 	sceSystemServiceLoadExec("exit", NULL);
-	exit(code);
+	// not exit(): the game's static destructors (CColModel ...) free through
+	// RenderWare, which may be shut down or never started (a crash on a null
+	// function); the log is flushed, there's nothing else to save
+	_Exit(code);
 }
 
 // The game runs on a thread of its own with a big stack: the main thread's

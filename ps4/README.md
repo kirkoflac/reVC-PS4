@@ -103,6 +103,25 @@ PkgTool runs from the toolchain's framework-dependent build
 (`bin/windows/PkgTool.Core.dll`) on whatever .NET is installed, because the
 self-contained Linux build needs OpenSSL 1.x.
 
+### Testing on a PC
+
+`ps4/hosttest` builds the same code for Linux: the game and librw with the
+PS4 defines (librw's GLES 2.0 path, the screen FBO), the PS4 layer
+(`src/skel/ps4`: start-up, the set-up screen, the pad, the file wrappers),
+with AddressSanitizer. Only Sony's functions are stand-ins
+(`host_stubs.cpp`, a scripted pad) and Mesa's GLES 2.0 stands in for Piglet
+(`host_gl.cpp`). With a PC copy of the game:
+
+```sh
+make -C ps4/hosttest -j$(nproc)
+ps4/hosttest/run.sh "/path/to/Grand Theft Auto Vice City" HOST_SECONDS=75 HOST_SHOTEVERY=5 \
+  HOST_PAD="12-12.2:4000,15-15.2:4000,18-18.2:4000"   # Cross x3: a new game
+ps4/hosttest/run.sh none HOST_SECONDS=4 HOST_SHOTS=1  # the set-up screen
+```
+
+The frames go to `ps4/hosttest/build/shots`, the sound to
+`build/data/sound.wav`, the log to `build/data/reVC/revc.log`.
+
 ### How the port works
 
 - **`src/skel/ps4/`** — the platform layer:

@@ -6,9 +6,13 @@
 
 // Where the game looks for its data (the first one with the files wins), and
 // where the log, settings and saves go when no data was found yet.
+#ifndef PS4_DATA_DIR
 #define PS4_DATA_DIR "/data/reVC"
+#endif
 // reVC's own files (button icons, updated texts ...), inside the PKG
+#ifndef PS4_BUNDLE_DIR
 #define PS4_BUNDLE_DIR "/app0/gamefiles"
+#endif
 
 #ifdef __cplusplus
 extern "C" {

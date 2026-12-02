@@ -1,0 +1,83 @@
+#---------------------------------------------------------------------------------
+# hosttest -- the PS4 build's code, built for Linux to test it with real game
+# files: the game and librw with the PS4 defines (__PS4__, LIBRW_PS4: the
+# GLES 2.0 paths, the screen FBO, the set-up screen ...), the PS4 layer
+# (src/skel/ps4, the same --wrap'ed path functions), against the toolchain's
+# orbis/ headers. Only the bottom is the host's: Sony's functions are stubs
+# (host_stubs.cpp), Piglet is Mesa's GLES 2.0 (host_gl.cpp), the heap is
+# glibc's, sound goes through the system's OpenAL Soft.
+#
+#   make -C ps4/hosttest -j$(nproc)   -> ps4/hosttest/build/revc-host
+#   ps4/hosttest/run.sh ...           (see there)
+#---------------------------------------------------------------------------------
+
+ROOT   := $(abspath $(CURDIR)/../..)
+SRC    := $(ROOT)/src
+RW     := $(ROOT)/vendor/librw/src
+OBJDIR := $(CURDIR)/build/obj
+BIN    := $(CURDIR)/build/revc-host
+HOSTDATA ?= $(CURDIR)/build/data
+
+CC  := clang
+CXX := clang++
+
+LIBRW_SRCS := $(wildcard $(RW)/*.cpp) $(wildcard $(RW)/d3d/*.cpp) $(wildcard $(RW)/gl/*.cpp) \
+  $(wildcard $(RW)/ps2/*.cpp) $(RW)/lodepng/lodepng.cpp
+LIBRW_C_SRCS := $(RW)/gl/glad/glad.c
+GAME_DIRS := animation audio audio/oal audio/eax buildings collision control core entities extras \
+  fakerw math modelinfo objects peds renderer rw save skel text vehicles weapons
+GAME_SRCS := $(foreach d,$(GAME_DIRS),$(wildcard $(SRC)/$(d)/*.cpp))
+GAME_SRCS := $(filter-out \
+  $(SRC)/core/CdStream.cpp $(SRC)/core/CdStream_posix.cpp \
+  $(SRC)/audio/sampman_miles.cpp $(SRC)/audio/sampman_null.cpp \
+  $(SRC)/extras/custompipes_d3d9.cpp, $(GAME_SRCS))
+# the PS4 layer without the Piglet driver, the heap and the libc gaps
+PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
+HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_gl.cpp
+GAME_INCS := $(foreach d,$(GAME_DIRS),-I$(SRC)/$(d)) -I$(SRC)/skel/ps4 -I$(SRC)/audio/eax -I$(SRC)/extras/shaders
+
+COMMON := -MMD -MP -O1 -g -fno-strict-aliasing -fsigned-char -fno-common -fsanitize=address -fno-omit-frame-pointer \
+  -D__PS4__ -D__ORBIS__ -DLIBRW -DRW_GL3 -DLIBRW_PS4 -DAUDIO_OAL -DUSE_OUR_VERSIONING \
+  -DPS4_DATA_DIR='"$(HOSTDATA)/reVC"' -DPS4_BUNDLE_DIR='"$(HOSTDATA)/app0/gamefiles"' \
+  -I$(CURDIR)/include -Wno-everything
+CXXSTD := -std=gnu++14
+LIBRW_FLAGS := $(COMMON) -I$(RW) -I$(ROOT)/vendor/librw
+GAME_FLAGS  := $(COMMON) -I$(ROOT)/vendor/librw -I$(SRC) $(GAME_INCS) -I$(ROOT)/vendor/minimp3
+
+WRAPS := fopen open stat lstat access opendir mkdir rmdir remove unlink rename chdir getcwd realpath
+LDFLAGS := -fsanitize=address $(foreach w,$(WRAPS),-Wl,--wrap=$(w))
+LIBS := -lSDL2 -lGLESv2 -lopenal -lpthread -lm
+
+obj = $(OBJDIR)/$(subst $(ROOT)/,,$(basename $(1))).o
+OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS) $(GAME_SRCS) $(PS4_SRCS) $(HOST_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
+
+.PHONY: all clean
+all: $(BIN)
+
+define cxx_rule
+$(call obj,$(1)): $(1)
+	@mkdir -p $$(dir $$@)
+	@$(CXX) $(CXXSTD) $(2) -c $$< -o $$@
+endef
+define c_rule
+$(call obj,$(1)): $(1)
+	@mkdir -p $$(dir $$@)
+	@$(CC) -std=gnu11 $(2) -c $$< -o $$@
+endef
+$(foreach s,$(LIBRW_SRCS),$(eval $(call cxx_rule,$(s),$(LIBRW_FLAGS))))
+$(foreach s,$(LIBRW_C_SRCS),$(eval $(call c_rule,$(s),$(LIBRW_FLAGS))))
+$(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(HOST_SRCS),$(eval $(call cxx_rule,$(s),$(GAME_FLAGS))))
+
+$(OBJDIR)/GitSHA1.o:
+	@mkdir -p $(OBJDIR)
+	@printf 'const char* g_GIT_SHA1 = "hosttest";\n' > $(OBJDIR)/GitSHA1.cpp
+	@$(CXX) -c $(OBJDIR)/GitSHA1.cpp -o $@
+
+$(BIN): $(OBJS)
+	@echo "  LD  $@"
+	@$(CXX) $(LDFLAGS) $^ $(LIBS) -o $@
+
+clean:
+	rm -rf $(CURDIR)/build/obj $(BIN)
+
+-include $(OBJS:.o=.d)

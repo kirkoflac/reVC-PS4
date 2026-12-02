@@ -1,0 +1,31 @@
+#!/bin/sh
+# run.sh GAMEDIR|none [env...] -- runs build/revc-host on a fresh data folder:
+#   build/data/reVC        the game folder (/data/reVC), the PC game's folders
+#                          symlinked from GAMEDIR ("none": an empty folder)
+#   build/data/app0        the PKG's gamefiles (the repository's)
+# The window is offscreen (SDL "offscreen" driver: EGL pbuffer), the sound is
+# written to build/data/sound.wav (OpenAL Soft's wave writer).
+# Then: build/data/reVC/revc.log, the frames in build/shots.
+set -e
+HERE=$(cd "$(dirname "$0")" && pwd)
+GAME=$1; shift
+D=$HERE/build/data
+rm -rf "$D" "$HERE/build/shots"
+mkdir -p "$D/reVC" "$D/app0" "$HERE/build/shots"
+ln -s "$HERE/../../gamefiles" "$D/app0/gamefiles"
+if [ "$GAME" != none ]; then
+	for f in "$GAME"/*; do
+		case "$(basename "$f" | tr A-Z a-z)" in
+		anim|audio|data|models|txd|text|mp3) ln -s "$f" "$D/reVC/$(basename "$f")";;
+		esac
+	done
+fi
+cat > "$D/alsoft.conf" <<EOF
+[general]
+drivers = wave
+[wave]
+file = $D/sound.wav
+EOF
+cd "$D/reVC"
+exec env ALSOFT_CONF="$D/alsoft.conf" SDL_VIDEODRIVER=offscreen HOST_SHOTDIR="$HERE/build/shots" \
+	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 "$@" "$HERE/build/revc-host"
