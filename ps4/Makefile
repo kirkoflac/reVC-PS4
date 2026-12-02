@@ -18,9 +18,9 @@ ifeq ($(wildcard $(TC)/link.x),)
 endif
 
 VERSION   := 1.00
-TITLE     := reVC
-TITLE_ID  := REVC00001
-CONTENT_ID:= IV0000-REVC00001_00-REVCPS4000000000
+TITLE     ?= reVC
+TITLE_ID  ?= REVC00001
+CONTENT_ID?= IV0000-REVC00001_00-REVCPS4000000000
 DEBUG     ?= 0
 
 ifeq ($(DEBUG),1)
@@ -151,6 +151,7 @@ $(ELF): $(ALL_OBJS)
 # dialogs; PAID 0x3800000000000011 (homebrew that boots on GoldHEN firmwares).
 # CATEGORY gde (application), as ioQuake3-PS4: with gd (game) Piglet's
 # eglGetDisplay returns EGL_NO_DISPLAY on hardware (seen on a PS4).
+PAID ?= 0x3800000000000011
 AUTHINFO := 000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 PKG_ASSETS := $(shell cd $(CURDIR)/pkg && find . -type f | sed 's|^\./||' | sort)
 GAMEFILES  := $(shell cd $(ROOT)/gamefiles && find . -type f ! -name 'gamecontrollerdb.txt' | sed 's|^\./||' | sort)
@@ -162,7 +163,7 @@ ifeq ($(DEBUG),1)
 else
 	@$(STRIP) --strip-debug $(ELF) -o $(ELF).s
 endif
-	@$(FSELF) -in=$(ELF).s -out=$(ELF).oelf --eboot "$@" --paid 0x3800000000000011 --authinfo $(AUTHINFO)
+	@$(FSELF) -in=$(ELF).s -out=$(ELF).oelf --eboot "$@" --paid $(PAID) --authinfo $(AUTHINFO)
 
 $(STAGE)/sce_sys/param.sfo: Makefile
 	@mkdir -p $(dir $@) && rm -f $@
