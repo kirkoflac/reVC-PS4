@@ -49,7 +49,9 @@ extra files (the PlayStation button icons, the updated texts...).
 If the files or the shader compiler aren't found, reVC shows what's missing
 and where it looked instead of starting: copy them and press **Cross** to
 check again (a USB drive plugged in afterwards is noticed by itself), or
-**Circle** to quit.
+**Circle** to quit. If even the graphics driver can't start, the missing
+files are listed in a system message box instead (**OK** checks again), and
+then the graphics error is shown.
 
 ## Controls
 

@@ -641,13 +641,20 @@ GameThread(void *)
 {
 	// the GL context is made in this thread (PS4GL_Init): all of EGL/GL is
 	// used from here only
-	if(!PS4GL_Init(NULL, NULL)){
+	bool gl = PS4GL_Init(NULL, NULL) != 0;
+	// the game files first: the set-up screen (a system dialog without
+	// graphics) says what's missing and waits for it
+	if(!PS4_RunSetupScreen())
+		PS4_Exit(0);
+	if(!gl){
 		char msg[1024];
 		snprintf(msg, sizeof(msg), "The PS4's graphics driver (Piglet) couldn't be started.\n\n%s", PS4GL_GetError());
 		PS4_FatalError("Graphics error", msg);
 	}
-	if(!PS4_RunSetupScreen())
-		PS4_Exit(0);
+	if(!PS4GL_HaveShaderCompiler())
+		PS4_FatalError("Shader compiler missing",
+			"The shader compiler libSceShaccVSH.sprx wasn't found. It isn't in the retail firmware: copy the one "
+			"RetroArch for PS4 uses to " PS4_DATA_DIR "/modules/ (or /data/self/system/common/lib/) and start reVC again.");
 
 	PS4_Log("[main] game folder: %s", PS4_GetGameRoot());
 	PS4_LogFlush();

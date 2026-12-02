@@ -586,23 +586,36 @@ PS4_RunSetupScreen(void)
 	if(s_canvas == NULL)
 		s_canvas = (uint8_t*)malloc(W*H*4);
 	if(s_canvas == NULL || !InitGL()){
-		// no graphics: say it in a system dialog, check again after each one
-		for(;;){
+		// no graphics: the same in a system dialog, the files checked again
+		// after each OK. Once they're there, the caller reports what else is
+		// wrong (the graphics driver, the shader compiler).
+		while(use < 0){
+			int best = 0;
+			for(int i = 1; i < numChecks; i++)
+				if(checks[i].present && checks[i].found > checks[best].found)
+					best = i;
+			const PS4RootCheck &c = checks[best];
+			char missing[512] = "";
+			for(int i = 0; i < PS4_NumRequiredFiles(); i++)
+				if(c.missingMask & (1u << i)){
+					size_t l = strlen(missing);
+					snprintf(missing + l, sizeof(missing) - l, "%s%s", l ? ", " : "", PS4_RequiredFile(i));
+				}
 			char msg[1024];
 			snprintf(msg, sizeof(msg),
-				"reVC can't start.\n\n%s%s%s\n\nThe game files are checked again after OK.",
-				use < 0 ? "The GTA Vice City (PC) files were not found: copy the folders anim, audio, data, models and txd to " PS4_DATA_DIR " (or reVC on a USB drive).\n" : "",
-				!shacc ? "The shader compiler libSceShaccVSH.sprx is missing: copy it to " PS4_DATA_DIR "/modules/.\n" : "",
-				PS4GL_GetError()[0] ? PS4GL_GetError() : "");
+				"The GTA Vice City (PC) game files were not found.\n\n"
+				"Copy the folders anim, audio, data, models and txd of your PC installation to "
+				PS4_DATA_DIR " (or to a folder reVC on a USB drive).\n\n"
+				"%s: %d of %d found. Missing: %s\n\n"
+				"Press OK to check again (the HOME button quits).",
+				c.root, c.found, c.total, missing);
+			PS4_Log("[ui] game files missing (%s: %d of %d)", c.root, c.found, c.total);
 			SystemDialog(msg);
 			use = PS4_CheckGameRoots(checks, &numChecks);
-			if(use >= 0 && shacc){
-				PS4_SetGameRoot(checks[use].root);
-				return 1;
-			}
-			if(!shacc)
-				return 0;	// the module is only loaded at start-up
 		}
+		PS4_Log("[ui] game files found in %s", checks[use].root);
+		PS4_SetGameRoot(checks[use].root);
+		return 1;
 	}
 
 	PS4_Log("[ui] set-up screen: game files %s, shader compiler %s",
