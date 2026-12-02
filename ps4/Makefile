@@ -148,6 +148,8 @@ $(ELF): $(ALL_OBJS)
 #---------------------------------------------------------------------------------
 # param.sfo: ATTRIBUTE 0x42 / ATTRIBUTE2 0x2 so Cross confirms in system
 # dialogs; PAID 0x3800000000000011 (homebrew that boots on GoldHEN firmwares).
+# CATEGORY gde (application), as ioQuake3-PS4: with gd (game) Piglet's
+# eglGetDisplay returns EGL_NO_DISPLAY on hardware (seen on a PS4).
 AUTHINFO := 000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 PKG_ASSETS := $(shell cd $(CURDIR)/pkg && find . -type f | sed 's|^\./||' | sort)
 GAMEFILES  := $(shell cd $(ROOT)/gamefiles && find . -type f ! -name 'gamecontrollerdb.txt' | sed 's|^\./||' | sort)
@@ -168,7 +170,7 @@ $(STAGE)/sce_sys/param.sfo: Makefile
 	@$(PKGTOOL) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 66 >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE2 --type Integer --maxsize 4 --value 2 >/dev/null
-	@$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0 >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value 'obs' >/dev/null
