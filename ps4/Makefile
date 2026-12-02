@@ -131,7 +131,7 @@ GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo un
 GIT_DIRTY := $(shell git -C $(ROOT) diff --quiet HEAD -- src ps4/Makefile 2>/dev/null || echo +)
 $(OBJDIR)/GitSHA1.o: FORCE
 	@mkdir -p $(OBJDIR)
-	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
+	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) gde attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
 	@$(CXX) $(CXX_STD) $(GAME_FLAGS) -c $(OBJDIR)/GitSHA1.cpp -o $@
 FORCE:
 
@@ -147,11 +147,15 @@ $(ELF): $(ALL_OBJS)
 #---------------------------------------------------------------------------------
 # Package
 #---------------------------------------------------------------------------------
-# param.sfo: ATTRIBUTE 0x42 / ATTRIBUTE2 0x2 so Cross confirms in system
-# dialogs; PAID 0x3800000000000011 (homebrew that boots on GoldHEN firmwares).
-# CATEGORY gde (application), as ioQuake3-PS4: with gd (game) Piglet's
-# eglGetDisplay returns EGL_NO_DISPLAY on hardware (seen on a PS4).
-PAID ?= 0x3800000000000011
+# Signing and param.sfo exactly as the toolchain's Piglet sample
+# (samples/piglet; PacBrew's apps and Recomp-to-PS4-FPKG sign the same way):
+# PAID 0x3800000000000035, CATEGORY gde, FORMAT obs, ATTRIBUTE 0, no
+# ATTRIBUTE2, SYSTEM_VER 1020. With gd, then with ATTRIBUTE 0x42 /
+# ATTRIBUTE2 0x2 / SYSTEM_VER 0, Piglet's eglGetDisplay gave no display and
+# the message dialog crashed on hardware.
+PAID ?= 0x3800000000000035
+SFO_ATTRIBUTE  := 0
+SFO_SYSTEM_VER := 1020
 AUTHINFO := 000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 PKG_ASSETS := $(shell cd $(CURDIR)/pkg && find . -type f | sed 's|^\./||' | sort)
 GAMEFILES  := $(shell cd $(ROOT)/gamefiles && find . -type f ! -name 'gamecontrollerdb.txt' | sed 's|^\./||' | sort)
@@ -170,14 +174,13 @@ $(STAGE)/sce_sys/param.sfo: Makefile
 	@$(PKGTOOL) sfo_new $@ >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1 >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)' >/dev/null
-	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 66 >/dev/null
-	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE2 --type Integer --maxsize 4 --value 2 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value $(SFO_ATTRIBUTE) >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0 >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value 'obs' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ PARENTAL_LEVEL --type Integer --maxsize 4 --value 1 >/dev/null
-	@$(PKGTOOL) sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0 >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value $(SFO_SYSTEM_VER) >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)' >/dev/null

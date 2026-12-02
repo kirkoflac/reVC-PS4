@@ -744,6 +744,9 @@ main(int argc, char *argv[])
 	}
 	LogParamSfo();
 	LoadSystemModules();
+	// as the toolchain's Piglet sample, before the system service is used
+	PS4_Log("[sys] internal SystemService: 0x%08x",
+		(unsigned)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE));
 	sceSystemServiceHideSplashScreen();
 	{
 		OrbisUserServiceInitializeParams params;
