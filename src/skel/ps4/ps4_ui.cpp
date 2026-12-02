@@ -439,8 +439,12 @@ static void
 SystemDialog(const char *msg)
 {
 	PS4_Log("[ui] system dialog: %s", msg);
-	sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_COMMON_DIALOG);
-	sceMsgDialogInitialize();
+	// as OpenOrbis' dialogs sample: the message dialog module, then the
+	// common dialog library, before sceMsgDialogInitialize
+	int r1 = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
+	int r2 = sceCommonDialogInitialize();
+	int r3 = sceMsgDialogInitialize();
+	PS4_Log("[ui] dialog modules: 0x%08x 0x%08x 0x%08x", (unsigned)r1, (unsigned)r2, (unsigned)r3);
 
 	OrbisMsgDialogUserMessageParam userMsg;
 	memset(&userMsg, 0, sizeof(userMsg));
@@ -455,7 +459,9 @@ SystemDialog(const char *msg)
 	param.mode = ORBIS_MSG_DIALOG_MODE_USER_MSG;
 	param.userMsgParam = &userMsg;
 
-	if(sceMsgDialogOpen(&param) == 0){
+	int r4 = sceMsgDialogOpen(&param);
+	PS4_Log("[ui] sceMsgDialogOpen: 0x%08x", (unsigned)r4);
+	if(r4 == 0){
 		while(sceMsgDialogUpdateStatus() != ORBIS_COMMON_DIALOG_STATUS_FINISHED)
 			sceKernelUsleep(16000);
 		sceMsgDialogClose();

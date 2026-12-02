@@ -13,6 +13,7 @@
 #include "ps4_platform.h"
 
 static bool s_logOpen;
+static FILE *s_logFile;   // the log lines (stdout and stderr are redirected too)
 static pthread_mutex_t s_logMutex = PTHREAD_MUTEX_INITIALIZER;
 
 extern "C" void
@@ -38,12 +39,17 @@ PS4_LogOpen(const char *dir)
 	if(f == NULL)
 		return;
 	fclose(f);
-	if(freopen(path, "ab", stdout) == NULL)
+	// the log's own stream: doesn't depend on stdout's redirection working
+	s_logFile = fopen(path, "ab");
+	if(s_logFile == NULL)
 		return;
-	freopen(path, "ab", stderr);
-	setvbuf(stdout, NULL, _IOLBF, 4096);
-	setvbuf(stderr, NULL, _IONBF, 0);
+	setvbuf(s_logFile, NULL, _IOLBF, 4096);
 	s_logOpen = true;
+	// what the game, librw and OpenAL print
+	if(freopen(path, "ab", stdout))
+		setvbuf(stdout, NULL, _IOLBF, 4096);
+	if(freopen(path, "ab", stderr))
+		setvbuf(stderr, NULL, _IONBF, 0);
 }
 
 extern "C" void
@@ -55,14 +61,19 @@ PS4_Log(const char *fmt, ...)
 	vsnprintf(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
 	pthread_mutex_lock(&s_logMutex);
-	fputs(buf, stdout);
-	fputc('\n', stdout);
+	FILE *out = s_logFile ? s_logFile : stdout;
+	fputs(buf, out);
+	fputc('\n', out);
+	if(out != stdout)
+		fflush(out);
 	pthread_mutex_unlock(&s_logMutex);
 }
 
 extern "C" void
 PS4_LogFlush(void)
 {
+	if(s_logFile)
+		fflush(s_logFile);
 	fflush(stdout);
 	fflush(stderr);
 }

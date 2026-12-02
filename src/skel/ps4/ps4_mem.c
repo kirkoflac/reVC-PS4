@@ -13,6 +13,19 @@
 #include <string.h>
 #include <errno.h>
 
+/* Fallback heap: Doug Lea's malloc (MIT), as mspaces only, on the same
+ * mapped memory. Used when SceLibcInternal's mspace can't be created
+ * (e.g. emulators that only stub sceLibcMspace*). */
+#define ONLY_MSPACES 1
+#define HAVE_MMAP 0
+#define HAVE_MORECORE 0
+#define USE_LOCKS 1
+#define USE_DL_PREFIX 1
+#define MALLOC_FAILURE_ACTION errno = ENOMEM
+#define LACKS_SYS_MMAN_H 1
+#define NO_MALLOC_STATS 1
+#include "../../../vendor/dlmalloc/malloc.c"
+
 typedef void *OrbisMspace;
 
 typedef struct OrbisMallocManagedSize {
@@ -47,6 +60,7 @@ static OrbisMspace s_mspace;
 static void       *s_base;
 static size_t      s_size;
 static int         s_lastError;
+static mspace      s_dl;   /* fallback, when s_mspace couldn't be created */
 
 static const size_t s_trySizes[] = {
 	0x50000000ULL, /* 1.25 GB */
@@ -87,8 +101,17 @@ int PS4_MemInit(void)
 
 mapped:
 	s_mspace = sceLibcMspaceCreate("reVC mspace", s_base, s_size, 0);
-	return s_mspace ? 0 : -2;
+	if (s_mspace)
+		return 0;
+	s_dl = create_mspace_with_base(s_base, s_size, 1);
+	if (s_dl) {
+		s_mspace = s_dl;
+		return 0;
+	}
+	return -2;
 }
+
+int PS4_MemIsFallback(void) { return s_dl != NULL; }
 
 size_t PS4_MemSize(void) { return s_size; }
 int PS4_MemLastError(void) { return s_lastError; }
@@ -99,7 +122,9 @@ void PS4_MemStats(size_t *total, size_t *used)
 	memset(&st, 0, sizeof(st));
 	st.sz = sizeof(st);
 	st.ver = 1;
-	if (s_mspace)
+	if (s_dl)
+		st.curUseSz = mspace_mallinfo(s_dl).uordblks;
+	else if (s_mspace)
 		sceLibcMspaceMallocStatsFast(s_mspace, &st);
 	if (total) *total = s_size;
 	if (used) *used = st.curUseSz;
@@ -110,57 +135,67 @@ void PS4_MemStats(size_t *total, size_t *used)
 void *malloc(size_t size)
 {
 	ENSURE();
-	return sceLibcMspaceMalloc(s_mspace, size);
+	return s_dl ? mspace_malloc(s_dl, size) : sceLibcMspaceMalloc(s_mspace, size);
 }
 
 void free(void *ptr)
 {
 	if (!ptr || !s_mspace)
 		return;
-	sceLibcMspaceFree(s_mspace, ptr);
+	if (s_dl) mspace_free(s_dl, ptr); else sceLibcMspaceFree(s_mspace, ptr);
 }
 
 void *calloc(size_t nelem, size_t size)
 {
 	ENSURE();
-	return sceLibcMspaceCalloc(s_mspace, nelem, size);
+	return s_dl ? mspace_calloc(s_dl, nelem, size) : sceLibcMspaceCalloc(s_mspace, nelem, size);
 }
 
 void *realloc(void *ptr, size_t size)
 {
 	ENSURE();
-	return sceLibcMspaceRealloc(s_mspace, ptr, size);
+	return s_dl ? mspace_realloc(s_dl, ptr, size) : sceLibcMspaceRealloc(s_mspace, ptr, size);
 }
 
 void *memalign(size_t boundary, size_t size)
 {
 	ENSURE();
-	return sceLibcMspaceMemalign(s_mspace, boundary, size);
+	return s_dl ? mspace_memalign(s_dl, boundary, size) : sceLibcMspaceMemalign(s_mspace, boundary, size);
 }
 
 void *aligned_alloc(size_t boundary, size_t size)
 {
 	ENSURE();
-	return sceLibcMspaceMemalign(s_mspace, boundary, size);
+	return s_dl ? mspace_memalign(s_dl, boundary, size) : sceLibcMspaceMemalign(s_mspace, boundary, size);
 }
 
 int posix_memalign(void **ptr, size_t boundary, size_t size)
 {
 	ENSURE();
+	if (s_dl) {
+		void *p;
+		if (boundary < sizeof(void *) || (boundary & (boundary - 1)))
+			return EINVAL;
+		p = mspace_memalign(s_dl, boundary, size);
+		if (!p)
+			return ENOMEM;
+		*ptr = p;
+		return 0;
+	}
 	return sceLibcMspacePosixMemalign(s_mspace, ptr, boundary, size);
 }
 
 void *valloc(size_t size)
 {
 	ENSURE();
-	return sceLibcMspaceMemalign(s_mspace, 16384, size);
+	return s_dl ? mspace_memalign(s_dl, 16384, size) : sceLibcMspaceMemalign(s_mspace, 16384, size);
 }
 
 size_t malloc_usable_size(void *ptr)
 {
 	if (!ptr)
 		return 0;
-	return sceLibcMspaceMallocUsableSize(ptr);
+	return s_dl ? mspace_usable_size(ptr) : sceLibcMspaceMallocUsableSize(ptr);
 }
 
 char *strdup(const char *s)
