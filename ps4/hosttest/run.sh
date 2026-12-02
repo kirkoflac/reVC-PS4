@@ -12,7 +12,8 @@ GAME=$1; shift
 D=$HERE/build/data
 rm -rf "$D" "$HERE/build/shots"
 mkdir -p "$D/reVC" "$D/app0" "$HERE/build/shots"
-ln -s "$HERE/../../gamefiles" "$D/app0/gamefiles"
+# HOST_NO_BUNDLE=1: no app0/gamefiles (as a PS4 that can't read /app0)
+[ -n "$HOST_NO_BUNDLE" ] || ln -s "$HERE/../../gamefiles" "$D/app0/gamefiles"
 if [ "$GAME" != none ]; then
 	for f in "$GAME"/*; do
 		case "$(basename "$f" | tr A-Z a-z)" in

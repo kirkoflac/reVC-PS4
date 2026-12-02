@@ -273,7 +273,8 @@ static const char *s_candidates[] = {
 
 struct RequiredFile { const char *path, *desc; };
 // What a GTA Vice City PC installation has and the game can't start without.
-// (text/*.gxt and models/generic.txd etc. come with reVC, in the PKG.)
+// (models/generic.txd etc. come with reVC, in the PKG. The PKG's TEXT
+// wasn't found on hardware, so the PC game's TEXT is required too.)
 static const RequiredFile s_required[] = {
 	{ "data/gta_vc.dat",  "data folder" },
 	{ "data/main.scm",    "data folder (mission script)" },
@@ -284,6 +285,7 @@ static const RequiredFile s_required[] = {
 	{ "audio/sfx.raw",    "audio folder (sfx.raw)" },
 	{ "audio/sfx.sdt",    "audio folder (sfx.sdt)" },
 	{ "txd/loadsc0.txd",  "txd folder (loading screens)" },
+	{ "text/american.gxt", "TEXT folder (game text)" },
 };
 
 extern "C" int

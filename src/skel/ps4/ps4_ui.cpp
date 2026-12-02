@@ -547,7 +547,7 @@ DrawSetupScreen(const PS4RootCheck *checks, int numChecks, bool shacc)
 		Text(s_title, x, y, "The game files were not found", kWhite);
 		y += s_title.height + 10;
 		y = TextWrapped(s_body, x, y, maxW,
-			"Copy the anim, audio, data, models and txd folders of your GTA Vice City (PC) installation "
+			"Copy the anim, audio, data, models, TEXT and txd folders of your GTA Vice City (PC) installation "
 			"to " PS4_DATA_DIR " (by FTP, e.g. GoldHEN's FTP server), or to a folder reVC on a USB drive.", kDim);
 	}else{
 		Text(s_title, x, y, "The game files are there", kGreen);
@@ -624,7 +624,7 @@ PS4_RunSetupScreen(void)
 			char msg[1024];
 			snprintf(msg, sizeof(msg),
 				"The GTA Vice City (PC) game files were not found.\n\n"
-				"Copy the folders anim, audio, data, models and txd of your PC installation to "
+				"Copy the folders anim, audio, data, models, TEXT and txd of your PC installation to "
 				PS4_DATA_DIR " (or to a folder reVC on a USB drive).\n\n"
 				"%s: %d of %d found. Missing: %s\n\n"
 				"Press OK to check again (the HOME button quits).",

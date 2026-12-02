@@ -72,8 +72,10 @@ include $(CURDIR)/openal.mk
 #---------------------------------------------------------------------------------
 TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
   -isysroot $(TC) -isystem $(TC)/include
-# PIGLET_CONFIG=0: no scePigletSetConfigurationVSH (as sm64-port's PS4 branch)
-PIGLET_CONFIG ?= 1
+# PIGLET_CONFIG=1: call scePigletSetConfigurationVSH (ioQuake3-PS4, the
+# toolchain sample). On hardware that call left eglGetDisplay without a
+# display; without it (sm64-port's PS4 branch) Piglet started (EGL 1.4).
+PIGLET_CONFIG ?= 0
 COMMON_FLAGS := $(TARGET_FLAGS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
   -D__PS4__ -D__ORBIS__ -DLIBRW -DRW_GL3 -DLIBRW_PS4 -DAUDIO_OAL -DAL_LIBTYPE_STATIC \
   -DUSE_OUR_VERSIONING -Wno-everything

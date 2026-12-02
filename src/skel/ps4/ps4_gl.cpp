@@ -185,6 +185,7 @@ PS4GL_Init(int *width, int *height)
 	PS4_Log("[gl] GL_VENDOR %s", (const char*)glGetString(GL_VENDOR));
 	PS4_Log("[gl] GL_RENDERER %s", (const char*)glGetString(GL_RENDERER));
 	PS4_Log("[gl] GL_VERSION %s", (const char*)glGetString(GL_VERSION));
+	PS4_Log("[gl] GL_EXTENSIONS %s", (const char*)glGetString(GL_EXTENSIONS));
 
 	if(width) *width = s_width;
 	if(height) *height = s_height;

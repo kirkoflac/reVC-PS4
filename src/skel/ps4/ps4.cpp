@@ -14,6 +14,7 @@ long _dwOperatingSystemVersion;
 #include <string.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <dirent.h>
 
 #include "common.h"
 #include "rwcore.h"
@@ -178,6 +179,7 @@ psInitialize(void)
 	TRACE("gGameState = GS_START_UP");
 	_dwOperatingSystemVersion = OS_WINXP; // To fool other classes
 
+	PS4_Log("[start] menu settings");
 	FrontEndMenuManager.LoadSettings();
 
 	size_t total = 0, used = 0;
@@ -349,6 +351,7 @@ RwBool _psSetVideoMode(RwInt32 subSystem, RwInt32 videoMode)
 	RsEventHandler(rsCAMERASIZE, &r);
 
 	psPostRWinit();
+	PS4_Log("[start] RenderWare started");
 	return TRUE;
 }
 
@@ -390,12 +393,15 @@ void InitialiseLanguage()
 		break;
 	}
 
+	PS4_Log("[start] setlocale");
 	setlocale(LC_CTYPE, "C");
 	setlocale(LC_COLLATE, "C");
 	setlocale(LC_NUMERIC, "C");
 
+	PS4_Log("[start] loading the game text");
 	TheText.Unload();
 	TheText.Load();
+	PS4_Log("[start] game text loaded");
 }
 
 void HandleExit()
@@ -412,6 +418,7 @@ GameMain(void)
 {
 	RwV2d pos;
 
+	PS4_Log("[start] rsINITIALIZE");
 	if(RsEventHandler(rsINITIALIZE, nil) == rsEVENTERROR){
 		PS4_FatalError("Start-up error", "The game couldn't initialise (rsINITIALIZE).");
 	}
@@ -424,6 +431,7 @@ GameMain(void)
 	ControlsManager.MakeControllerActionsBlank();
 	ControlsManager.InitDefaultControlConfiguration();
 
+	PS4_Log("[start] RenderWare (librw)");
 	if(rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams)){
 		RsEventHandler(rsTERMINATE, nil);
 		PS4_FatalError("Graphics error", "RenderWare (librw) couldn't start on the PS4's graphics driver. See the log for the details.");
@@ -485,9 +493,12 @@ GameMain(void)
 					break;
 
 				case GS_INIT_ONCE:
+					PS4_Log("[start] loading screen");
 					LoadingScreen(nil, nil, "loadsc0");
+					PS4_Log("[start] CGame::InitialiseOnceAfterRW");
 					if(!CGame::InitialiseOnceAfterRW())
 						RsGlobal.quit = TRUE;
+					PS4_Log("[start] front end");
 					gGameState = GS_INIT_FRONTEND;
 					TRACE("gGameState = GS_INIT_FRONTEND;");
 					break;
@@ -520,7 +531,9 @@ GameMain(void)
 					break;
 
 				case GS_INIT_PLAYING_GAME:
+					PS4_Log("[start] loading the game");
 					InitialiseGame();
+					PS4_Log("[start] game loaded");
 					FrontEndMenuManager.m_bGameNotLoaded = false;
 					gGameState = GS_PLAYING_GAME;
 					TRACE("gGameState = GS_PLAYING_GAME;");
@@ -743,6 +756,35 @@ main(int argc, char *argv[])
 		PS4_Log("[mem] free for the system: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
 	}
 	LogParamSfo();
+	// can the PKG's own files be read? (on hardware param.sfo couldn't, and
+	// the bundled TEXT wasn't found)
+	{
+		const char *paths[] = { "/app0/eboot.bin", "/app0/gamefiles/TEXT/american.gxt", "/app0/gamefiles/neo/neo.txd" };
+		for(size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); i++){
+			errno = 0;
+			FILE *f = fopen(paths[i], "rb");
+			PS4_Log("[app0] fopen %s: %s (errno %d)", paths[i], f ? "ok" : "FAILED", f ? 0 : errno);
+			if(f) fclose(f);
+		}
+		const char *dirs[] = { "/app0", "/app0/gamefiles", "/app0/gamefiles/TEXT" };
+		for(size_t i = 0; i < sizeof(dirs)/sizeof(dirs[0]); i++){
+			errno = 0;
+			DIR *d = opendir(dirs[i]);
+			int n = 0;
+			char names[256] = "";
+			if(d){
+				struct dirent *e;
+				while((e = readdir(d)) != NULL){
+					if(n++ < 8){
+						strncat(names, " ", sizeof(names) - strlen(names) - 1);
+						strncat(names, e->d_name, sizeof(names) - strlen(names) - 1);
+					}
+				}
+				closedir(d);
+			}
+			PS4_Log("[app0] opendir %s: %s (errno %d), %d entries:%s", dirs[i], d ? "ok" : "FAILED", d ? 0 : errno, n, names);
+		}
+	}
 	LoadSystemModules();
 	// as the toolchain's Piglet sample, before the system service is used
 	PS4_Log("[sys] internal SystemService: 0x%08x",

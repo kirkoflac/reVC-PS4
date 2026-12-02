@@ -37,7 +37,7 @@ extra files (the PlayStation button icons, the updated texts...).
    | `data`   | the game's data and `main.scm`                        |
    | `models` | `gta3.img`, `gta3.dir` and the other models/textures  |
    | `txd`    | the loading screens                                   |
-   | `text`   | optional (reVC's texts come in the PKG)               |
+   | `TEXT`   | the game text (`american.gxt`, ...)                   |
    | `mp3`    | optional: your own music for the MP3 player station   |
 
    The `movies` and `mss` folders aren't needed. Letter case doesn't matter.

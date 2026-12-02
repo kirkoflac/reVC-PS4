@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef __PS4__
+#include "ps4_platform.h"
+#endif
 
 #include "FileMgr.h"
 #ifdef MORE_LANGUAGES
@@ -78,10 +81,27 @@ CText::Load(void)
 	}
 
 	file = CFileMgr::OpenFile(filename, "rb");
+#ifdef __PS4__
+	// without the file the loop below never ends (a frozen start-up on a PS4)
+	if (file == 0) {
+		char msg[256];
+		snprintf(msg, sizeof(msg), "The game text TEXT/%s couldn't be opened. Copy the TEXT folder of the PC game to "
+			"the reVC folder.", filename);
+		PS4_FatalError("Game files error", msg);
+	}
+	PS4_Log("[text] %s opened", filename);
+#endif
 
 	offset = 0;
 	while (!tkey_loaded || !tdat_loaded) {
 		ReadChunkHeader(&m_ChunkHeader, file, &offset);
+#ifdef __PS4__
+		// a header of size 0 again and again: the end of a damaged file
+		static int emptyChunks;
+		emptyChunks = m_ChunkHeader.size == 0 ? emptyChunks + 1 : 0;
+		if (emptyChunks > 64)
+			PS4_FatalError("Game files error", "The game text file is damaged or incomplete (TEXT folder).");
+#endif
 		if (m_ChunkHeader.size != 0) {
 			if (strncmp(m_ChunkHeader.magic, "TABL", 4) == 0) {
 				MissionTextOffsets.Load(m_ChunkHeader.size, file, &offset, 0x58000);

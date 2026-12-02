@@ -243,8 +243,14 @@ found:
 	*p = '\0';
 	
 	myfiles[fd].file = fcaseopen(openPath, realmode);
-	if(myfiles[fd].file == nil)
+	if(myfiles[fd].file == nil){
+#ifdef __PS4__
+		char cwd[FILEMGR_PATH_SIZE];
+		PS4_Log("[file] can't open \"%s\" (%s) in %s", openPath, realmode,
+			_getcwd(cwd, sizeof(cwd)) ? cwd : "?");
+#endif
 		return 0;
+	}
 	return fd;
 }
 
