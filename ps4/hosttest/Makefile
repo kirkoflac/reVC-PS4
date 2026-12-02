@@ -70,7 +70,7 @@ $(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(HOST_SRCS),$(eval $(call cxx_rule,$(s),$(
 
 $(OBJDIR)/GitSHA1.o:
 	@mkdir -p $(OBJDIR)
-	@printf 'const char* g_GIT_SHA1 = "hosttest";\n' > $(OBJDIR)/GitSHA1.cpp
+	@printf 'const char* g_GIT_SHA1 = "hosttest";\nextern "C" const char* g_PS4_BUILD = "hosttest";\n' > $(OBJDIR)/GitSHA1.cpp
 	@$(CXX) -c $(OBJDIR)/GitSHA1.cpp -o $@
 
 $(BIN): $(OBJS)

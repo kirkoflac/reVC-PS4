@@ -128,9 +128,10 @@ $(foreach s,$(OAL_SRCS),$(eval $(call cxx_rule,$(s),$(OAL_FLAGS))))
 $(foreach s,$(OAL_C_SRCS),$(eval $(call c_rule,$(s),$(OAL_FLAGS))))
 
 GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo unknown)
+GIT_DIRTY := $(shell git -C $(ROOT) diff --quiet HEAD -- src ps4/Makefile 2>/dev/null || echo +)
 $(OBJDIR)/GitSHA1.o: FORCE
 	@mkdir -p $(OBJDIR)
-	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\n' '$(GIT_SHA1)' > $(OBJDIR)/GitSHA1.cpp
+	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
 	@$(CXX) $(CXX_STD) $(GAME_FLAGS) -c $(OBJDIR)/GitSHA1.cpp -o $@
 FORCE:
 

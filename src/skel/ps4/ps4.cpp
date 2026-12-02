@@ -11,6 +11,8 @@ long _dwOperatingSystemVersion;
 #include <locale.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
+#include <stdint.h>
 #include <pthread.h>
 
 #include "common.h"
@@ -677,18 +679,65 @@ GameThread(void *onMain)
 	return nil;
 }
 
+extern "C" const char *g_PS4_BUILD;	// GitSHA1.cpp, made at every build
+
+// What the installed package says about itself (/app0/sce_sys/param.sfo):
+// the log then shows which PKG ran, and its CATEGORY (Piglet wants gde)
+static void
+LogParamSfo(void)
+{
+	FILE *f = fopen("/app0/sce_sys/param.sfo", "rb");
+	if(f == NULL){
+		PS4_Log("[sfo] /app0/sce_sys/param.sfo not readable");
+		return;
+	}
+	static uint8_t d[16384];
+	size_t n = fread(d, 1, sizeof(d), f);
+	fclose(f);
+	#define U16(o) ((uint32_t)d[o] | (uint32_t)d[(o)+1]<<8)
+	#define U32(o) (U16(o) | U16((o)+2)<<16)
+	if(n < 20 || memcmp(d, "\0PSF", 4) != 0){
+		PS4_Log("[sfo] not a param.sfo (%zu bytes)", n);
+		return;
+	}
+	uint32_t keys = U32(8), data = U32(12), count = U32(16);
+	char line[512];
+	int len = 0;
+	line[0] = '\0';
+	for(uint32_t i = 0; i < count && 20 + i*16 + 16 <= n; i++){
+		uint32_t e = 20 + i*16;
+		uint32_t k = keys + U16(e), fmt = U16(e+2), vlen = U32(e+4), v = data + U32(e+12);
+		if(k >= n || v + vlen > n)
+			break;
+		const char *key = (const char*)&d[k];
+		if(strcmp(key, "CATEGORY") && strcmp(key, "TITLE_ID") && strcmp(key, "APP_VER") &&
+		   strcmp(key, "ATTRIBUTE") && strcmp(key, "SYSTEM_VER"))
+			continue;
+		if(fmt == 0x0404)
+			len += snprintf(line + len, sizeof(line) - len, " %s=0x%x", key, U32(v));
+		else
+			len += snprintf(line + len, sizeof(line) - len, " %s=%.*s", key, (int)strnlen((const char*)&d[v], vlen), (const char*)&d[v]);
+		if(len >= (int)sizeof(line))
+			break;
+	}
+	#undef U16
+	#undef U32
+	PS4_Log("[sfo]%s", line);
+}
+
 int
 main(int argc, char *argv[])
 {
 	int memErr = PS4_MemInit();
 
 	PS4_LogOpen(PS4_DATA_DIR);
-	PS4_Log("reVC for PS4 (%s %s)", __DATE__, __TIME__);
+	PS4_Log("reVC for PS4 (build %s)", g_PS4_BUILD);
 	PS4_Log("[mem] heap: %s, %zu MB of %s memory, %s (error 0x%08x)", memErr == 0 ? "ok" : "FAILED",
 		PS4_MemSize()>>20, PS4_MemIsDirect() ? "direct" : "flexible",
 		PS4_MemIsFallback() ? "dlmalloc" : "SceLibcInternal mspace",
 		(unsigned)PS4_MemLastError());
 
+	LogParamSfo();
 	LoadSystemModules();
 	sceSystemServiceHideSplashScreen();
 	{
@@ -716,6 +765,15 @@ main(int argc, char *argv[])
 	s_glStarted = PS4GL_Init(NULL, NULL) != 0;
 	if(s_glStarted)
 		PS4GL_ReleaseCurrent();
+
+	if(!s_glStarted){
+		// no graphics: only the set-up check and the error dialog run, on
+		// the main thread as ioQuake3-PS4's error dialog (on hardware the
+		// dialog crashed when opened from the game thread)
+		PS4_Log("[main] no graphics: the error/set-up dialog runs on the main thread");
+		GameThread((void*)1);
+		PS4_Exit(0);
+	}
 
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
