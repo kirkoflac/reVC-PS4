@@ -109,6 +109,7 @@ int PS4_MemInit(void) { return 0; }
 size_t PS4_MemSize(void) { return 0; }
 int PS4_MemLastError(void) { return 0; }
 int PS4_MemIsFallback(void) { return 0; }
+int PS4_MemIsDirect(void) { return 0; }
 void PS4_MemStats(size_t *total, size_t *used)
 {
 	struct mallinfo2 mi = mallinfo2();

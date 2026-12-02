@@ -673,8 +673,9 @@ main(int argc, char *argv[])
 
 	PS4_LogOpen(PS4_DATA_DIR);
 	PS4_Log("reVC for PS4 (%s %s)", __DATE__, __TIME__);
-	PS4_Log("[mem] heap: %s, %zu MB, %s (error 0x%08x)", memErr == 0 ? "ok" : "FAILED",
-		PS4_MemSize()>>20, PS4_MemIsFallback() ? "dlmalloc" : "SceLibcInternal mspace",
+	PS4_Log("[mem] heap: %s, %zu MB of %s memory, %s (error 0x%08x)", memErr == 0 ? "ok" : "FAILED",
+		PS4_MemSize()>>20, PS4_MemIsDirect() ? "direct" : "flexible",
+		PS4_MemIsFallback() ? "dlmalloc" : "SceLibcInternal mspace",
 		(unsigned)PS4_MemLastError());
 
 	LoadSystemModules();

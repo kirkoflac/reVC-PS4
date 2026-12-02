@@ -1,13 +1,15 @@
-/* ps4_mem.c -- malloc & co. on a large flexible-memory mspace.
+/* ps4_mem.c -- malloc & co. on a large direct-memory mspace.
  *
  * The heap SceLibcInternal gives an app is small; the game, librw and
  * OpenAL allocate a few hundred MB. Like ioQuake3-PS4 (hardware verified),
- * malloc/free/... are replaced by an mspace of SceLibcInternal on flexible
- * memory, the largest size that can be mapped (trying from 1.25 GB down).
+ * malloc/free/... are replaced by an mspace of SceLibcInternal on direct
+ * memory, the largest size that can be mapped (trying from 1.25 GB down);
+ * flexible memory (a smaller size) only if that fails.
  * Piglet takes its own memory (scePigletSetConfigurationVSH in ps4_gl.cpp).
  */
 #include <stdarg.h>
 #include <stddef.h>
+#include <sys/types.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,13 +50,17 @@ int         sceLibcMspacePosixMemalign(OrbisMspace, void **, size_t, size_t);
 int         sceLibcMspaceFree(OrbisMspace, void *);
 int         sceLibcMspaceMallocStatsFast(OrbisMspace, OrbisMallocManagedSize *);
 
-int sceKernelReserveVirtualRange(void **, size_t, int, size_t);
+int sceKernelAllocateDirectMemory(off_t, off_t, size_t, size_t, int, off_t *);
+int sceKernelMapNamedDirectMemory(void **, size_t, int, int, off_t, size_t, const char *);
+int sceKernelReleaseDirectMemory(off_t, size_t);
+size_t sceKernelGetDirectMemorySize(void);
 int sceKernelMapNamedSystemFlexibleMemory(void **, size_t, int, int, const char *);
 int sceKernelMunmap(void *, size_t);
 
 #define PROT_CPU_RW    0x03
 #define MAP_FIXED_PS4  0x10
-#define MEM_ALIGN      (16ULL * 1024)
+#define DIRECT_ALIGN   (2ULL * 1024 * 1024)
+#define ORBIS_KERNEL_WB_ONION 0
 
 static OrbisMspace s_mspace;
 static void       *s_base;
@@ -72,6 +78,35 @@ static const size_t s_trySizes[] = {
 	0x10000000ULL, /* 256 MB */
 	0
 };
+static const size_t s_tryFlexSizes[] = {
+	0x18000000ULL, /* 384 MB */
+	0x10000000ULL, /* 256 MB */
+	0
+};
+static int s_direct;
+
+/* Direct memory first: the PS4 gives an app ~5 GB of it, and it's what
+ * the game should use. Flexible memory is much smaller and Piglet (EGL)
+ * and the system dialogs need it: with a 640 MB flexible heap, on
+ * hardware, eglInitialize failed and the message dialog crashed. */
+static int MapDirect(size_t sz)
+{
+	off_t phys = 0;
+	void *base = NULL;
+	int res = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), sz, DIRECT_ALIGN,
+		ORBIS_KERNEL_WB_ONION, &phys);
+	if (res < 0) { s_lastError = res; return 0; }
+	res = sceKernelMapNamedDirectMemory(&base, sz, PROT_CPU_RW, 0, phys, DIRECT_ALIGN, "reVC heap");
+	if (res < 0) {
+		s_lastError = res;
+		sceKernelReleaseDirectMemory(phys, sz);
+		return 0;
+	}
+	s_base = base;
+	s_size = sz;
+	s_direct = 1;
+	return 1;
+}
 
 int PS4_MemInit(void)
 {
@@ -79,19 +114,12 @@ int PS4_MemInit(void)
 	if (s_mspace)
 		return 0;
 
-	for (i = 0; s_trySizes[i]; i++) {
-		size_t sz = s_trySizes[i];
-		void *base = NULL;
-		res = sceKernelReserveVirtualRange(&base, sz, 0, MEM_ALIGN);
-		if (res < 0) { s_lastError = res; continue; }
-		res = sceKernelMapNamedSystemFlexibleMemory(&base, sz, PROT_CPU_RW, MAP_FIXED_PS4, "reVC heap");
-		if (res == 0) { s_base = base; s_size = sz; goto mapped; }
-		s_lastError = res;
-		sceKernelMunmap(base, sz);
-	}
-	/* without a reserved range: the kernel picks the address */
-	for (i = 0; s_trySizes[i]; i++) {
-		size_t sz = s_trySizes[i];
+	for (i = 0; s_trySizes[i]; i++)
+		if (MapDirect(s_trySizes[i]))
+			goto mapped;
+	/* flexible memory, small: what's left is for Piglet and the system */
+	for (i = 0; s_tryFlexSizes[i]; i++) {
+		size_t sz = s_tryFlexSizes[i];
 		void *base = NULL;
 		res = sceKernelMapNamedSystemFlexibleMemory(&base, sz, PROT_CPU_RW, 0, "reVC heap");
 		if (res == 0) { s_base = base; s_size = sz; goto mapped; }
@@ -111,6 +139,7 @@ mapped:
 	return -2;
 }
 
+int PS4_MemIsDirect(void) { return s_direct; }
 int PS4_MemIsFallback(void) { return s_dl != NULL; }
 
 size_t PS4_MemSize(void) { return s_size; }

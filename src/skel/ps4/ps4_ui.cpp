@@ -442,10 +442,19 @@ SystemDialog(const char *msg)
 	// as OpenOrbis' dialogs sample: the message dialog module, then the
 	// common dialog library, before sceMsgDialogInitialize
 	// once per process (again: 0x80B80002, already initialised)
-	static int r1 = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
-	static int r2 = sceCommonDialogInitialize();
+	// each step logged on its own: the log shows which one a crash is in
+	static bool loaded;
+	if(!loaded){
+		loaded = true;
+		PS4_Log("[ui] sceSysmoduleLoadModule(MESSAGE_DIALOG)...");
+		int r1 = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
+		PS4_Log("[ui]   0x%08x; sceCommonDialogInitialize...", (unsigned)r1);
+		int r2 = sceCommonDialogInitialize();
+		PS4_Log("[ui]   0x%08x", (unsigned)r2);
+	}
+	PS4_Log("[ui] sceMsgDialogInitialize...");
 	int r3 = sceMsgDialogInitialize();
-	PS4_Log("[ui] dialog modules: 0x%08x 0x%08x 0x%08x", (unsigned)r1, (unsigned)r2, (unsigned)r3);
+	PS4_Log("[ui]   0x%08x", (unsigned)r3);
 
 	OrbisMsgDialogUserMessageParam userMsg;
 	memset(&userMsg, 0, sizeof(userMsg));

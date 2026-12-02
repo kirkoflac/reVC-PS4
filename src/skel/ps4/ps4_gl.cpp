@@ -96,22 +96,29 @@ PS4GL_Init(int *width, int *height)
 	cfg.size = sizeof(cfg);
 	cfg.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
 	cfg.processOrder = 1;
-	cfg.systemSharedMemorySize = 250ULL*1024*1024;
-	cfg.videoSharedMemorySize = 512ULL*1024*1024;
-	cfg.maxMappedFlexibleMemory = 170ULL*1024*1024;
-	cfg.drawCommandBufferSize = 1*1024*1024;
-	cfg.lcueResourceBufferSize = 1*1024*1024;
+	// RetroArch's values (gfx/drivers_context/orbis_ctx.c, runs on hardware)
+	cfg.systemSharedMemorySize = 0x1000000;
+	cfg.videoSharedMemorySize = 0x3000000;
+	cfg.maxMappedFlexibleMemory = 0xFFFFFFFF;
+	cfg.drawCommandBufferSize = 0x100000;
+	cfg.lcueResourceBufferSize = 0x1000000;
 	cfg.dbgPosCmd_0x40 = s_width;
 	cfg.dbgPosCmd_0x44 = s_height;
 	cfg.dbgPosCmd_0x48 = 0;
 	cfg.dbgPosCmd_0x4C = 0;
 	cfg.unk_0x5C = 2;
-	if(!scePigletSetConfigurationVSH(&cfg))
-		PS4_Log("[gl] scePigletSetConfigurationVSH failed (going on)");
+	bool cfgOk = scePigletSetConfigurationVSH(&cfg);
+	PS4_Log("[gl] scePigletSetConfigurationVSH: %s", cfgOk ? "ok" : "FAILED (going on)");
 
 	EGLint major = 0, minor = 0;
 	s_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-	if(s_display == EGL_NO_DISPLAY || !eglInitialize(s_display, &major, &minor)){
+	PS4_Log("[gl] eglGetDisplay: %p", (void*)s_display);
+	if(s_display == EGL_NO_DISPLAY){
+		snprintf(s_glError, sizeof(s_glError), "eglGetDisplay failed: 0x%X", eglGetError());
+		PS4_Log("[gl] %s", s_glError);
+		return 0;
+	}
+	if(!eglInitialize(s_display, &major, &minor)){
 		snprintf(s_glError, sizeof(s_glError), "eglInitialize failed: 0x%X", eglGetError());
 		PS4_Log("[gl] %s", s_glError);
 		return 0;

@@ -23,6 +23,7 @@ int PS4_MemInit(void);
 size_t PS4_MemSize(void);
 int PS4_MemLastError(void);
 int PS4_MemIsFallback(void);
+int PS4_MemIsDirect(void);
 void PS4_MemStats(size_t *total, size_t *used);
 
 // ps4_log.cpp
