@@ -68,19 +68,19 @@ static size_t      s_size;
 static int         s_lastError;
 static mspace      s_dl;   /* fallback, when s_mspace couldn't be created */
 
+/* The game needs little: 62 MB at most in two minutes of play (measured,
+ * ps4/hosttest), the PS3 port runs in 256 MB. A bigger heap starves Piglet
+ * and the system dialogs (on hardware, with 640 MB to 1.25 GB:
+ * eglGetDisplay gave no display and sceMsgDialogInitialize crashed). */
 static const size_t s_trySizes[] = {
-	0x50000000ULL, /* 1.25 GB */
-	0x40000000ULL, /* 1 GB */
-	0x30000000ULL, /* 768 MB */
-	0x28000000ULL, /* 640 MB */
-	0x20000000ULL, /* 512 MB */
-	0x18000000ULL, /* 384 MB */
 	0x10000000ULL, /* 256 MB */
+	0x0C000000ULL, /* 192 MB */
+	0x08000000ULL, /* 128 MB */
 	0
 };
 static const size_t s_tryFlexSizes[] = {
-	0x18000000ULL, /* 384 MB */
-	0x10000000ULL, /* 256 MB */
+	0x0C000000ULL, /* 192 MB */
+	0x08000000ULL, /* 128 MB */
 	0
 };
 static int s_direct;
@@ -140,6 +140,22 @@ mapped:
 }
 
 int PS4_MemIsDirect(void) { return s_direct; }
+
+/* What's left for Piglet and the system: the largest free direct memory
+ * block and the free flexible memory (log lines). */
+int sceKernelAvailableFlexibleMemorySize(size_t *);
+int sceKernelAvailableDirectMemorySize(off_t, off_t, size_t, off_t *, size_t *);
+void PS4_MemFree(size_t *direct, size_t *flexible)
+{
+	off_t start = 0;
+	size_t d = 0, f = 0;
+	if (sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), 0x4000, &start, &d) < 0)
+		d = 0;
+	if (sceKernelAvailableFlexibleMemorySize(&f) < 0)
+		f = 0;
+	if (direct) *direct = d;
+	if (flexible) *flexible = f;
+}
 int PS4_MemIsFallback(void) { return s_dl != NULL; }
 
 size_t PS4_MemSize(void) { return s_size; }

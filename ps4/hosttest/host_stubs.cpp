@@ -111,11 +111,17 @@ size_t PS4_MemSize(void) { return 0; }
 int PS4_MemLastError(void) { return 0; }
 int PS4_MemIsFallback(void) { return 0; }
 int PS4_MemIsDirect(void) { return 0; }
+void PS4_MemFree(size_t *direct, size_t *flexible) { if(direct) *direct = 0; if(flexible) *flexible = 0; }
+// ASan's allocator (it replaces glibc's: mallinfo2 says 0): the bytes the
+// game has allocated, what the PS4 heap must hold
+extern "C" size_t __sanitizer_get_current_allocated_bytes(void);
+static size_t s_peak;
 void PS4_MemStats(size_t *total, size_t *used)
 {
-	struct mallinfo2 mi = mallinfo2();
-	if(total) *total = mi.arena + mi.hblkhd;
-	if(used) *used = mi.uordblks + mi.hblkhd;
+	size_t u = __sanitizer_get_current_allocated_bytes();
+	if(u > s_peak) s_peak = u;
+	if(total) *total = s_peak;	// "heap" = the peak so far
+	if(used) *used = u;
 }
 
 } // extern "C"

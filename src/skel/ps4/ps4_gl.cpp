@@ -110,6 +110,11 @@ PS4GL_Init(int *width, int *height)
 	bool cfgOk = scePigletSetConfigurationVSH(&cfg);
 	PS4_Log("[gl] scePigletSetConfigurationVSH: %s", cfgOk ? "ok" : "FAILED (going on)");
 
+	{
+		size_t d, f;
+		PS4_MemFree(&d, &f);
+		PS4_Log("[gl] free before EGL: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
+	}
 	EGLint major = 0, minor = 0;
 	s_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
 	PS4_Log("[gl] eglGetDisplay: %p", (void*)s_display);

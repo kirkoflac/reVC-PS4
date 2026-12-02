@@ -737,6 +737,11 @@ main(int argc, char *argv[])
 		PS4_MemIsFallback() ? "dlmalloc" : "SceLibcInternal mspace",
 		(unsigned)PS4_MemLastError());
 
+	{
+		size_t d, f;
+		PS4_MemFree(&d, &f);
+		PS4_Log("[mem] free for the system: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
+	}
 	LogParamSfo();
 	LoadSystemModules();
 	sceSystemServiceHideSplashScreen();

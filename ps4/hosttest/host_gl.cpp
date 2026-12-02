@@ -139,6 +139,13 @@ PS4GL_SwapBuffers(void)
 			nextShot = now + atof(every);
 		SaveShot(s_frame);
 	}
+	static double nextMem = 5;
+	if(now >= nextMem){
+		nextMem = now + 5;
+		size_t peak = 0, used = 0;
+		PS4_MemStats(&peak, &used);
+		PS4_Log("[host] %.0f s: heap in use %zu MB, peak %zu MB", now, used>>20, peak>>20);
+	}
 	const char *maxT = getenv("HOST_SECONDS");
 	if(maxT && now >= atof(maxT)){
 		PS4_Log("[host] %.1f s, %ld frames, GL error 0x%x: done", now, s_frame, glGetError());
