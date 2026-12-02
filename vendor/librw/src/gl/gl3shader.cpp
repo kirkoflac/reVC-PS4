@@ -155,6 +155,28 @@ flushUniforms(void)
 
 Shader *currentShader;
 
+static char bonesDeclBuf[40] = "#define MAX_BONES 64\n";
+const char *shaderBonesDecl = bonesDeclBuf;
+int32 shaderMaxBones = 64;
+
+// from GL_MAX_VERTEX_UNIFORM_VECTORS: what the other uniforms leave (64
+// vectors is more than all of them) as 4 vectors per bone matrix, 64 at most
+void
+setMaxBonesFromDevice(void)
+{
+	GLint maxVecs = 0;
+	glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &maxVecs);
+	int32 n = 64;
+	if(maxVecs > 0){
+		n = (maxVecs - 64) / 4;
+		if(n > 64) n = 64;
+		if(n < 1) n = 1;
+	}
+	shaderMaxBones = n;
+	snprintf(bonesDeclBuf, sizeof(bonesDeclBuf), "#define MAX_BONES %d\n", n);
+	printf("[gl] max vertex uniform vectors %d: %d bones\n", maxVecs, n);
+}
+
 static void
 printShaderSource(const char **src)
 {

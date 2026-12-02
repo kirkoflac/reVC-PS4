@@ -478,7 +478,7 @@ static const Col kBlack = { 0, 0, 0 };
 static void
 Footer(const char *cross, const char *circle)
 {
-	int y = H - 110;
+	int y = H - 100;
 	int x = 140;
 	if(cross){
 		ButtonIcon(x + 24, y + 22, ICON_CROSS);
@@ -514,16 +514,15 @@ DrawSetupScreen(const PS4RootCheck *checks, int numChecks, bool shacc)
 	const PS4RootCheck &c = checks[best];
 	bool filesOk = c.found == c.total;
 
-	Panel(110, 210, W - 220, 690, 24, kBlack, 120);
-	int y = 240;
+	Panel(110, 200, W - 220, 750, 24, kBlack, 120);
+	int y = 225;
 	int x = 150, maxW = W - 300;
 	if(!filesOk){
 		Text(s_title, x, y, "The game files were not found", kWhite);
-		y += s_title.height + 14;
+		y += s_title.height + 10;
 		y = TextWrapped(s_body, x, y, maxW,
-			"Copy the folders anim, audio, data, models and txd of your GTA Vice City (PC) "
-			"installation to " PS4_DATA_DIR " on the PS4 (with an FTP server such as GoldHEN's), "
-			"or to a folder reVC at the top of a USB drive. Keep the folder names as they are.", kDim);
+			"Copy the anim, audio, data, models and txd folders of your GTA Vice City (PC) installation "
+			"to " PS4_DATA_DIR " (by FTP, e.g. GoldHEN's FTP server), or to a folder reVC on a USB drive.", kDim);
 	}else{
 		Text(s_title, x, y, "The game files are there", kGreen);
 		y += s_title.height + 14;
@@ -559,9 +558,8 @@ DrawSetupScreen(const PS4RootCheck *checks, int numChecks, bool shacc)
 		Text(s_body, x, y, "Shader compiler (libSceShaccVSH.sprx): not found", kRed);
 		y += s_body.height + 6;
 		y = TextWrapped(s_body, x + 20, y, maxW - 20,
-			"The PS4's graphics driver needs it to build the game's shaders, and it isn't part of the "
-			"retail firmware. Copy libSceShaccVSH.sprx (the file RetroArch for PS4 uses, from a 4.74 "
-			"devkit firmware) to " PS4_DATA_DIR "/modules/ or /data/self/system/common/lib/.", kDim);
+			"The graphics driver needs it for the game's shaders; it isn't in the retail firmware. Copy "
+			"the one RetroArch for PS4 uses to " PS4_DATA_DIR "/modules/ and start reVC again.", kDim);
 	}
 
 	Footer("Check again", "Quit");
@@ -653,13 +651,10 @@ PS4_FatalError(const char *title, const char *message)
 	if(s_canvas && (s_glReady || InitGL())){
 		Background();
 		Header(NULL);
-		Panel(110, 210, W - 220, 690, 24, kBlack, 120);
-		Text(s_title, 150, 240, title, kRed);
-		TextWrapped(s_body, 150, 240 + s_title.height + 20, W - 300, message, kWhite);
-		const char *root = PS4_GetGameRoot();
-		char logLine[512];
-		snprintf(logLine, sizeof(logLine), "The log is in %s/revc.log", root[0] ? root : PS4_DATA_DIR);
-		Text(s_body, 150, 840, logLine, kDim);
+		Panel(110, 200, W - 220, 750, 24, kBlack, 120);
+		Text(s_title, 150, 225, title, kRed);
+		TextWrapped(s_body, 150, 225 + s_title.height + 20, W - 300, message, kWhite);
+		Text(s_body, 150, 880, "The log is in " PS4_DATA_DIR "/revc.log", kDim);
 		Footer("Quit", NULL);
 		Upload();
 		uint32_t prev = 0xFFFFFFFF;

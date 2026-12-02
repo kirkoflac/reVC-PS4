@@ -337,7 +337,12 @@ PS4_FileExistsCI(const char *root, const char *rel)
 		if(!found)
 			return 0;
 	}
-	// the last part has to be a file that opens
+	// the last part has to be a file (not a folder) that opens
+	DIR *dir = __real_opendir(cur);
+	if(dir){
+		closedir(dir);
+		return 0;
+	}
 	FILE *f = __real_fopen(cur, "rb");
 	if(f == NULL)
 		return 0;

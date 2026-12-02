@@ -1,4 +1,7 @@
-uniform mat4 u_boneMatrices[64];
+#ifndef MAX_BONES
+#define MAX_BONES 64
+#endif
+uniform mat4 u_boneMatrices[MAX_BONES];
 
 VSIN(ATTRIB_POS)	vec3 in_pos;
 

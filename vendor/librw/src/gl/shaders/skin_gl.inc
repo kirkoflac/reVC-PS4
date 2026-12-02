@@ -1,5 +1,8 @@
 const char *skin_vert_src =
-"uniform mat4 u_boneMatrices[64];\n"
+"#ifndef MAX_BONES\n"
+"#define MAX_BONES 64\n"
+"#endif\n"
+"uniform mat4 u_boneMatrices[MAX_BONES];\n"
 
 "VSIN(ATTRIB_POS)	vec3 in_pos;\n"
 

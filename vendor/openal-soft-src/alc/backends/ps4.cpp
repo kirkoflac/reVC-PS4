@@ -29,7 +29,6 @@ int32_t sceAudioOutOpen(int32_t userId, int32_t type, int32_t index, uint32_t le
     uint32_t freq, uint32_t param);
 int32_t sceAudioOutOutput(int32_t handle, const void *ptr);
 int32_t sceAudioOutClose(int32_t handle);
-int32_t sceUserServiceInitialize(void *params);
 int32_t sceUserServiceGetInitialUser(int32_t *userId);
 }
 
@@ -52,8 +51,8 @@ int32_t OpenPort()
 
     /* The logged-in user first (it's what the port needs on some firmwares),
      * then the "everybody" id 0xFF that other homebrew uses. */
+    /* (the user service is initialised by the game at start-up) */
     int32_t user{-1};
-    sceUserServiceInitialize(nullptr);
     if(sceUserServiceGetInitialUser(&user) == 0 && user >= 0)
     {
         int32_t handle{sceAudioOutOpen(user, kPortMain, 0, kGranularity, kFrequency,

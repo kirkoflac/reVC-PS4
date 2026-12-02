@@ -510,6 +510,10 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
 	#undef ONE_THREAD_PER_CHANNEL
 	// Piglet's default framebuffer has no multisampling.
 	#undef MULTISAMPLING
+	// No txd.img: building it reads every texture back from the GPU, which
+	// GLES 2.0 can only do for mip level 0 (the other levels would be
+	// written wrong). The TXDs load from gta3.img, as in the original game.
+	#undef USE_TXD_CDIMAGE
 	// MP3 and the radio's ADF are decoded with minimp3 (no libmpg123 on PS4)
 	#undef AUDIO_OAL_USE_MPG123
 	#define AUDIO_OAL_USE_MINIMP3

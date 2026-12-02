@@ -2191,6 +2191,9 @@ initOpenGL(void)
 	gl3Caps.dxtSupported = !!GLAD_GL_EXT_texture_compression_s3tc;
 	gl3Caps.astcSupported = !!GLAD_GL_KHR_texture_compression_astc_ldr;
 
+	if(gl3Caps.gles)
+		setMaxBonesFromDevice();
+
 	gl3Caps.maxAnisotropy = 1.0f;
 	if(GLAD_GL_EXT_texture_filter_anisotropic)
 		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &gl3Caps.maxAnisotropy);

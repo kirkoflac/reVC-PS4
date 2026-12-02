@@ -1,5 +1,8 @@
 const char *neoRimSkin_vert_src =
-"uniform mat4 u_boneMatrices[64];\n"
+"#ifndef MAX_BONES\n"
+"#define MAX_BONES 64\n"
+"#endif\n"
+"uniform mat4 u_boneMatrices[MAX_BONES];\n"
 
 "uniform vec3 u_viewVec;\n"
 "uniform vec4 u_rampStart;\n"

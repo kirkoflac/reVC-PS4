@@ -63,6 +63,12 @@ struct Shader
 
 extern Shader *currentShader;
 
+// "#define MAX_BONES n\n": the size of u_boneMatrices in the skinning shaders,
+// from the device's vertex uniform limit (64 where there's room for them)
+extern const char *shaderBonesDecl;
+extern int32 shaderMaxBones;
+void setMaxBonesFromDevice(void);
+
 }
 }
 
