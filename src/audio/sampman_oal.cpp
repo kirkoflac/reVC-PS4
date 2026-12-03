@@ -34,13 +34,15 @@
 // being opened: when a start crashed there, the next one goes on without
 // sound instead of crashing again
 #define AUDLOG(...) PS4_Log(__VA_ARGS__)
+extern "C" const char *g_PS4_BUILD;	// GitSHA1.cpp, made at every build
 #define AUDIO_CRASH_MARKER PS4_DATA_DIR "/audio_start_crashed.txt"
 static void AudioMarker(bool set)
 {
 	if(set){
 		FILE *f = fopen(AUDIO_CRASH_MARKER, "wb");
 		if(f){
-			fputs("reVC crashed while starting the audio: the next start goes on without sound. Delete this file to try the audio again.\n", f);
+			fputs("reVC crashed while starting the audio: the next start of this build goes on without sound (a new build tries again). Delete this file to try the audio again.\n", f);
+			fprintf(f, "%s\n", g_PS4_BUILD);
 			fclose(f);
 		}
 	}else
@@ -49,10 +51,21 @@ static void AudioMarker(bool set)
 static bool s_audioSkipped;	// this start goes on without sound (the marker stays)
 static bool AudioMarkerSet(void)
 {
+	// only a marker of this very build counts: a new build tries the audio
+	// again
+	char line[512], build[512];
 	FILE *f = fopen(AUDIO_CRASH_MARKER, "rb");
 	if(f == NULL)
 		return false;
+	build[0] = '\0';
+	if(fgets(line, sizeof(line), f) == NULL || fgets(build, sizeof(build), f) == NULL)
+		build[0] = '\0';
 	fclose(f);
+	build[strcspn(build, "\r\n")] = '\0';
+	if(strcmp(build, g_PS4_BUILD) != 0){
+		AUDLOG("[audio] crash marker of another build (%s): trying the audio", build);
+		return false;
+	}
 	return true;
 }
 #else

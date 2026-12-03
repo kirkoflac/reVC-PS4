@@ -28,6 +28,7 @@ drivers = ${HOST_AL_DRIVER:-wave}
 file = $D/sound.wav
 EOF
 cd "$D/reVC"
-[ -n "$HOST_AUDIO_MARKER" ] && echo crashed > "$D/reVC/audio_start_crashed.txt"
+# HOST_AUDIO_MARKER=1: the marker of a crashed start of this build (=old: of another build)
+[ -n "$HOST_AUDIO_MARKER" ] && printf "crashed\n%s\n" "$([ "$HOST_AUDIO_MARKER" = old ] && echo other-build || echo hosttest)" > "$D/reVC/audio_start_crashed.txt"
 exec env ALSOFT_CONF="$D/alsoft.conf" SDL_VIDEODRIVER=offscreen HOST_SHOTDIR="$HERE/build/shots" \
 	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 "$@" "$HERE/build/revc-host"
