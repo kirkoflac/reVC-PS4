@@ -291,6 +291,13 @@ Shader::create(const char **vsrc, const char **fsrc)
 	int i;
 	int fail;
 
+#ifdef LIBRW_PS4
+	// every program built (the PS4's shader compiler doesn't give its memory
+	// back: a shader made again and again runs it out)
+	static int created;
+	created++;
+	printf("[gl] shader program #%d\n", created);
+#endif
 	fail = compileshader(GL_VERTEX_SHADER, vsrc, &vs);
 	if(fail)
 		return nil;

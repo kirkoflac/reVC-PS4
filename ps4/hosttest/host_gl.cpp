@@ -172,6 +172,8 @@ PS4GL_SwapBuffers(void)
 	}
 }
 
+extern "C" void PS4GL_ConfirmConfig(void) {}
+
 extern "C" unsigned
 PS4GL_PollError(void)
 {

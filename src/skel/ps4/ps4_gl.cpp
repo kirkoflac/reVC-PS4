@@ -75,23 +75,33 @@ LoadFromPaths(const char *name, char *triedLog, size_t triedSize)
 extern "C" const char *g_PS4_BUILD;
 static bool s_cfgUsed;
 
-static bool
-PigletMarkerSet(void)
+// The configurations tried, best first. Each start writes a marker with the
+// one it tries (and this build); if Piglet doesn't start with it, or the game
+// crashes there, the next start takes the next one.
+enum { CFG_BIG_COMMANDS, CFG_SMALL_COMMANDS, CFG_DEFAULTS };
+static int s_cfgLevel;
+
+// the level that failed at the last start of this build, -1: none
+static int
+PigletMarkerLevel(void)
 {
-	char line[512], build[512];
+	char line[512], build[512], level[64];
 	FILE *f = fopen(PIGLET_MARKER, "rb");
 	if(f == NULL)
-		return false;
-	build[0] = '\0';
-	if(fgets(line, sizeof(line), f) == NULL || fgets(build, sizeof(build), f) == NULL)
+		return -1;
+	build[0] = level[0] = '\0';
+	if(fgets(line, sizeof(line), f) == NULL || fgets(build, sizeof(build), f) == NULL ||
+	   fgets(level, sizeof(level), f) == NULL)
 		build[0] = '\0';
 	fclose(f);
 	build[strcspn(build, "\r\n")] = '\0';
-	return strcmp(build, g_PS4_BUILD) == 0;
+	if(strcmp(build, g_PS4_BUILD) != 0)
+		return -1;
+	return atoi(level);
 }
 
 static void
-PigletMarker(bool set)
+PigletMarker(bool set, int level)
 {
 	if(!set){
 		remove(PIGLET_MARKER);
@@ -100,8 +110,8 @@ PigletMarker(bool set)
 	PS4_MakeDirs(PS4_DATA_DIR);
 	FILE *f = fopen(PIGLET_MARKER, "wb");
 	if(f){
-		fputs("Piglet didn't start with reVC's memory settings: this build uses Piglet's defaults now. Delete this file to try again.\n", f);
-		fprintf(f, "%s\n", g_PS4_BUILD);
+		fputs("Piglet didn't start with these memory settings: the next start of this build tries the next ones. Delete this file to start over.\n", f);
+		fprintf(f, "%s\n%d\n", g_PS4_BUILD, level);
 		fclose(f);
 	}
 }
@@ -139,8 +149,20 @@ PS4GL_Init(int *width, int *height)
 	cfg.systemSharedMemorySize = 64ULL*1024*1024;
 	cfg.videoSharedMemorySize = 256ULL*1024*1024;
 	cfg.maxMappedFlexibleMemory = 128ULL*1024*1024;
-	cfg.drawCommandBufferSize = 1*1024*1024;
-	cfg.lcueResourceBufferSize = 1*1024*1024;
+	// the command and resource buffers: 1 MB each (ioQuake3-PS4) gave ~15 us
+	// a draw and ~100 us a client-array draw on hardware, as if Piglet
+	// waited for room; the game makes 300-1400 draws a frame
+	s_cfgLevel = PigletMarkerLevel() + 1;	// after the one that failed
+	if(!PS4_PIGLET_CONFIG)
+		s_cfgLevel = CFG_DEFAULTS;
+	if(s_cfgLevel == CFG_BIG_COMMANDS){
+		cfg.drawCommandBufferSize = 4*1024*1024;
+		cfg.lcueResourceBufferSize = 8*1024*1024;
+	}else{
+		// what ran on hardware (build 40da58e6 on)
+		cfg.drawCommandBufferSize = 1*1024*1024;
+		cfg.lcueResourceBufferSize = 1*1024*1024;
+	}
 	cfg.dbgPosCmd_0x40 = s_width;
 	cfg.dbgPosCmd_0x44 = s_height;
 	cfg.dbgPosCmd_0x48 = 0;
@@ -149,16 +171,19 @@ PS4GL_Init(int *width, int *height)
 	// A marker of this build is written before, removed once EGL works: if
 	// Piglet doesn't start (or crashes) with this configuration, the next
 	// start uses Piglet's own defaults (sm64-port's way).
-	if(PS4_PIGLET_CONFIG && !PigletMarkerSet()){
-		PigletMarker(true);
+	if(s_cfgLevel < CFG_DEFAULTS){
+		PigletMarker(true, s_cfgLevel);
 		s_cfgUsed = true;
 		bool cfgOk = scePigletSetConfigurationVSH(&cfg);
-		PS4_Log("[gl] scePigletSetConfigurationVSH (%u + %u MB, flexible %u MB): %s",
+		PS4_Log("[gl] scePigletSetConfigurationVSH (%u + %u MB, flexible %u MB, commands %u + %u MB): %s",
 			(unsigned)(cfg.systemSharedMemorySize>>20), (unsigned)(cfg.videoSharedMemorySize>>20),
-			(unsigned)(cfg.maxMappedFlexibleMemory>>20), cfgOk ? "ok" : "FAILED (going on)");
+			(unsigned)(cfg.maxMappedFlexibleMemory>>20), (unsigned)(cfg.drawCommandBufferSize>>20),
+			(unsigned)(cfg.lcueResourceBufferSize>>20), cfgOk ? "ok" : "FAILED (going on)");
 	}else
 		PS4_Log("[gl] scePigletSetConfigurationVSH: not called (Piglet's defaults%s)",
-			PS4_PIGLET_CONFIG ? ": it failed at the last start, " PIGLET_MARKER : "");
+			PS4_PIGLET_CONFIG ? ": the others failed at the last starts, " PIGLET_MARKER : "");
+	if(s_cfgLevel > CFG_BIG_COMMANDS && s_cfgLevel < CFG_DEFAULTS)
+		PS4_Log("[gl] (the bigger command buffers failed at the last start: the ones that worked before)");
 
 	{
 		size_t d, f;
@@ -234,8 +259,8 @@ PS4GL_Init(int *width, int *height)
 	if(width) *width = s_width;
 	if(height) *height = s_height;
 	s_initOk = true;
-	if(s_cfgUsed)
-		PigletMarker(false);
+	// (the marker stays until the game is running: a crash before that, in
+	// the first frames, counts as this configuration failing too)
 	return 1;
 }
 
@@ -260,15 +285,74 @@ PS4GL_MakeCurrent(void)
 	return ok ? 1 : 0;
 }
 
+// The GPU's time per frame (GL_EXT_disjoint_timer_query), for the [perf]
+// lines: is a slow frame the CPU's or the GPU's? A query from swap to swap,
+// read back a few frames later when it's done (never waited for).
+#define GPU_QUERIES 4
+static GLuint s_gpuQuery[GPU_QUERIES];
+static bool s_gpuPending[GPU_QUERIES];
+static int s_gpuCurrent = -1;
+static int s_gpuTimer = -1;	// -1: not set up yet, 0: no timer queries
+
+static void
+GpuTimerFrame(void)
+{
+	if(s_gpuTimer < 0){
+		const char *exts = (const char*)glGetString(GL_EXTENSIONS);
+		s_gpuTimer = exts && strstr(exts, "GL_EXT_disjoint_timer_query") ? 1 : 0;
+		if(s_gpuTimer)
+			glGenQueriesEXT(GPU_QUERIES, s_gpuQuery);
+		PS4_Log("[gl] GPU frame timer: %s", s_gpuTimer ? "yes" : "no");
+	}
+	if(!s_gpuTimer)
+		return;
+	if(s_gpuCurrent >= 0){
+		glEndQueryEXT(GL_TIME_ELAPSED_EXT);
+		s_gpuPending[s_gpuCurrent] = true;
+	}
+	for(int i = 0; i < GPU_QUERIES; i++){
+		if(!s_gpuPending[i])
+			continue;
+		GLuint available = 0;
+		glGetQueryObjectuivEXT(s_gpuQuery[i], GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+		if(available){
+			GLuint64 ns = 0;
+			glGetQueryObjectui64vEXT(s_gpuQuery[i], GL_QUERY_RESULT_EXT, &ns);
+			PS4_PerfGPU(ns / 1e6);
+			s_gpuPending[i] = false;
+		}
+	}
+	int next = (s_gpuCurrent + 1) % GPU_QUERIES;
+	if(s_gpuPending[next])
+		s_gpuCurrent = -1;	// all still in flight: this frame isn't measured
+	else{
+		glBeginQueryEXT(GL_TIME_ELAPSED_EXT, s_gpuQuery[next]);
+		s_gpuCurrent = next;
+	}
+}
+
 extern "C" void
 PS4GL_SwapBuffers(void)
 {
 	if(s_display != EGL_NO_DISPLAY && s_surface != EGL_NO_SURFACE){
+		GpuTimerFrame();
 		uint64_t t0 = PS4_PerfGLBegin();
 		eglSwapBuffers(s_display, s_surface);
 		PS4_PerfGLEnd(PS4_GL_SWAP, t0, 0);
 	}
 	PS4_PerfFrame();
+}
+
+// frames have run for a while with this configuration: it works
+extern "C" void
+PS4GL_ConfirmConfig(void)
+{
+	static bool done;
+	if(done || !s_cfgUsed)
+		return;
+	done = true;
+	PigletMarker(false, 0);
+	PS4_Log("[gl] Piglet settings %d confirmed", s_cfgLevel);
 }
 
 extern "C" unsigned
@@ -293,7 +377,7 @@ PS4GL_GetError(void)
 	// with reVC's memory settings: the next start goes without them
 	static char withNote[1024];
 	if(s_cfgUsed && !s_initOk){
-		snprintf(withNote, sizeof(withNote), "%s\n\nStart reVC again: it then starts the graphics with Piglet's default settings.", s_glError);
+		snprintf(withNote, sizeof(withNote), "%s\n\nStart reVC again: it then tries the graphics with other memory settings.", s_glError);
 		return withNote;
 	}
 	return s_glError;

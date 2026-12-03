@@ -64,6 +64,7 @@ int PS4GL_HaveShaderCompiler(void);
 void *PS4GL_GetProcAddress(const char *name);
 void PS4GL_ShaderError(const char *what, const char *log);
 unsigned PS4GL_PollError(void);	// the first pending GL error (0: none), the rest cleared
+void PS4GL_ConfirmConfig(void);	// the Piglet settings worked (ps4_gl.cpp's fallback marker)
 
 // ps4_perf.cpp: frame time in the log every 2 s
 enum { PS4_PHASE_PROCESS, PS4_PHASE_AUDIO, PS4_PHASE_RENDERLIST, PS4_PHASE_SCENE,
@@ -79,6 +80,7 @@ void PS4_PhaseEnd(int phase);
 uint64_t PS4_PerfGLBegin(void);
 void PS4_PerfGLEnd(int slot, uint64_t start, uint64_t bytes);
 void PS4_PerfFrame(void);
+void PS4_PerfGPU(double ms);	// a frame's GPU time (ps4_gl.cpp's timer queries)
 const char *PS4GL_GetError(void);
 const char *PS4GL_GetShaccPathsTried(void);
 

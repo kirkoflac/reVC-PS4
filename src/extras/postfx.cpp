@@ -49,6 +49,7 @@ CPostFX::InitOnce(void)
 void
 CPostFX::Open(RwCamera *cam)
 {
+
 	if(pFrontBuffer)
 		Close();
 
@@ -154,6 +155,11 @@ CPostFX::Open(RwCamera *cam)
 #ifdef RW_OPENGL
 	using namespace rw::gl3;
 
+	// compiled once (Close keeps them): Open runs at every camera resize and
+	// pause menu, and on the PS4 the shader compiler (libSceShaccVSH) doesn't
+	// give its memory back: it ran out ("OUT OF MEMORY!") after a few pauses
+	// and saves
+	if(colourFilterVC == nil)
 	{
 #include "shaders/obj/im2d_vert.inc"
 #include "shaders/obj/colourfilterVC_frag.inc"
@@ -163,6 +169,7 @@ CPostFX::Open(RwCamera *cam)
 	assert(colourFilterVC);
 	}
 
+	if(contrast == nil)
 	{
 #include "shaders/obj/im2d_vert.inc"
 #include "shaders/obj/contrast_frag.inc"
@@ -196,16 +203,7 @@ CPostFX::Close(void)
 		contrast_PS = nil;
 	}
 #endif
-#ifdef RW_OPENGL
-	if(colourFilterVC){
-		colourFilterVC->destroy();
-		colourFilterVC = nil;
-	}
-	if(contrast){
-		contrast->destroy();
-		contrast = nil;
-	}
-#endif
+	// (the GL shaders stay: see Open)
 }
 
 void

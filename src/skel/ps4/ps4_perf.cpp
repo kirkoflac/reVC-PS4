@@ -49,6 +49,17 @@ static uint32_t s_glCalls[PS4_NUM_GLSLOTS];
 static uint64_t s_glBytes;	// glBufferData / BufferSubData sizes
 static uint64_t s_periodStart;
 static uint32_t s_frames;
+static double s_gpuMs, s_gpuWorst;	// the GPU's frame times read back this period
+static uint32_t s_gpuFrames;
+
+extern "C" void
+PS4_PerfGPU(double ms)
+{
+	s_gpuMs += ms;
+	s_gpuFrames++;
+	if(ms > s_gpuWorst)
+		s_gpuWorst = ms;
+}
 static uint64_t s_worstFrame, s_lastFrame;
 static uint64_t s_prevPhase[PS4_NUM_PHASES], s_prevSwap;	// at the last frame's end
 
@@ -117,10 +128,15 @@ PS4_PerfFrame(void)
 	double ms = (now - s_periodStart) / TicksPerMs();
 	if(ms < 2000.0)
 		return;
+	PS4GL_ConfirmConfig();
 
 	char line[1024];
-	int n = snprintf(line, sizeof(line), "[perf] %.1f fps (worst frame %.0f ms) | per frame ms:",
+	int n = snprintf(line, sizeof(line), "[perf] %.1f fps (worst frame %.0f ms)",
 		s_frames * 1000.0 / ms, s_worstFrame / TicksPerMs());
+	if(s_gpuFrames)
+		n += snprintf(line+n, sizeof(line)-n, " | GPU %.1f ms a frame (worst %.0f)",
+			s_gpuMs / s_gpuFrames, s_gpuWorst);
+	n += snprintf(line+n, sizeof(line)-n, " | per frame ms:");
 	for(int i = 0; i < PS4_NUM_PHASES; i++)
 		if(s_phaseTicks[i])
 			n += snprintf(line+n, sizeof(line)-n, " %s %.1f", s_phaseNames[i],
@@ -158,6 +174,8 @@ PS4_PerfFrame(void)
 	memset(s_glCalls, 0, sizeof(s_glCalls));
 	s_glBytes = 0;
 	s_frames = 0;
+	s_gpuMs = s_gpuWorst = 0.0;
+	s_gpuFrames = 0;
 	s_worstFrame = 0;
 	s_periodStart = Ticks();
 	// the report's own time isn't the game's: the next frame starts now
