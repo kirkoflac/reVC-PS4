@@ -16,6 +16,7 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/SystemService.h>
+#include <orbis/AudioOut.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/CommonDialog.h>
 #include <orbis/MsgDialog.h>
@@ -125,3 +126,29 @@ void PS4_MemStats(size_t *total, size_t *used)
 }
 
 } // extern "C"
+
+// sceAudioOut (the intro video's sound; the game's own sound is OpenAL):
+// float stereo written to <data>/intro_audio.f32 at the real pace
+static FILE *s_audioOutFile;
+static uint32_t s_audioOutLen = 256;
+extern "C" int32_t sceAudioOutInit(void) { return 0; }
+extern "C" int32_t sceAudioOutOpen(OrbisUserServiceUserId, enum OrbisAudioOutPort, int32_t, uint32_t length,
+	uint32_t, uint32_t)
+{
+	s_audioOutLen = length;
+	s_audioOutFile = fopen(PS4_DATA_DIR "/../intro_audio.f32", "wb");
+	return 0x20000000;
+}
+extern "C" int32_t sceAudioOutOutput(int32_t, const void *buf)
+{
+	if(buf && s_audioOutFile)
+		fwrite(buf, sizeof(float)*2, s_audioOutLen, s_audioOutFile);
+	usleep(s_audioOutLen * 1000000ull / 48000);
+	return 0;
+}
+extern "C" int32_t sceAudioOutClose(int32_t)
+{
+	if(s_audioOutFile) fclose(s_audioOutFile);
+	s_audioOutFile = NULL;
+	return 0;
+}

@@ -80,6 +80,7 @@ const char *PS4GL_GetError(void);
 const char *PS4GL_GetShaccPathsTried(void);
 
 // ps4_input.cpp
+void PS4_PlayIntro(void);	// ps4_intro.cpp: gamefiles/intro.mpg, skippable
 void PS4_AudioSelfTest(void);	// ps4_audiotest.cpp (AUDIO_SELFTEST=1)
 void PS4_PadInit(void);
 // buttons now (ORBIS_PAD_BUTTON_*), 0 without a pad

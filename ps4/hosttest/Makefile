@@ -34,6 +34,7 @@ GAME_SRCS := $(filter-out \
 # the PS4 layer without the Piglet driver, the heap and the libc gaps
 PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
 HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_gl.cpp
+PS4_C_SRCS := $(SRC)/skel/ps4/ps4_plmpeg.c
 GAME_INCS := $(foreach d,$(GAME_DIRS),-I$(SRC)/$(d)) -I$(SRC)/skel/ps4 -I$(SRC)/audio/eax -I$(SRC)/extras/shaders
 
 COMMON := -MMD -MP -O1 -g -fno-strict-aliasing -fsigned-char -fno-common -fsanitize=address -fno-omit-frame-pointer \
@@ -49,7 +50,7 @@ LDFLAGS := -fsanitize=address $(foreach w,$(WRAPS),-Wl,--wrap=$(w))
 LIBS := -lSDL2 -lGLESv2 -lopenal -lpthread -lm
 
 obj = $(OBJDIR)/$(subst $(ROOT)/,,$(basename $(1))).o
-OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS) $(GAME_SRCS) $(PS4_SRCS) $(HOST_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
+OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS) $(GAME_SRCS) $(PS4_SRCS) $(PS4_C_SRCS) $(HOST_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
 
 .PHONY: all clean
 all: $(BIN)
@@ -66,6 +67,7 @@ $(call obj,$(1)): $(1)
 endef
 $(foreach s,$(LIBRW_SRCS),$(eval $(call cxx_rule,$(s),$(LIBRW_FLAGS))))
 $(foreach s,$(LIBRW_C_SRCS),$(eval $(call c_rule,$(s),$(LIBRW_FLAGS))))
+$(foreach s,$(PS4_C_SRCS),$(eval $(call c_rule,$(s),$(GAME_FLAGS))))
 $(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(HOST_SRCS),$(eval $(call cxx_rule,$(s),$(GAME_FLAGS))))
 
 $(OBJDIR)/GitSHA1.o:
