@@ -266,6 +266,11 @@ struct Gl3Raster
 	uint16 levelsDefined;
 	bool mipComplete;
 	bool npot;
+	// PS4: all levels allocated at once (glTexStorage2DEXT), filled with
+	// glTex(Compressed)SubImage2D. Piglet makes a GPU allocation for every
+	// glTexImage2D call (ioQuake3-PS4: ~5 ms each).
+	bool immutable;
+	int8 storageLevels;
 	// cached filtermode and addressing
 	uint8 filterMode;
 	uint8 addressU;
@@ -284,6 +289,8 @@ struct Gl3Caps
 	bool dxtSupported;
 	bool astcSupported;	// not used yet
 	bool npotSupported;	// GL_OES_texture_npot (PS4/GLES 2.0)
+	// GL_EXT_texture_storage's glTexStorage2DEXT (PS4), nil without it
+	void (*texStorage2D)(uint32 target, int32 levels, uint32 internalformat, int32 width, int32 height);
 	float maxAnisotropy;
 };
 extern Gl3Caps gl3Caps;

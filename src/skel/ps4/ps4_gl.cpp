@@ -217,8 +217,22 @@ PS4GL_MakeCurrent(void)
 extern "C" void
 PS4GL_SwapBuffers(void)
 {
-	if(s_display != EGL_NO_DISPLAY && s_surface != EGL_NO_SURFACE)
+	if(s_display != EGL_NO_DISPLAY && s_surface != EGL_NO_SURFACE){
+		uint64_t t0 = PS4_PerfGLBegin();
 		eglSwapBuffers(s_display, s_surface);
+		PS4_PerfGLEnd(PS4_GL_SWAP, t0, 0);
+	}
+	PS4_PerfFrame();
+}
+
+extern "C" unsigned
+PS4GL_PollError(void)
+{
+	GLenum first = glGetError(), e;
+	int n = 0;
+	if(first != GL_NO_ERROR)
+		while((e = glGetError()) != GL_NO_ERROR && ++n < 64);
+	return first;
 }
 
 extern "C" int

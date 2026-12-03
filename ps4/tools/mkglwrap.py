@@ -17,6 +17,29 @@ exported = set(l.split()[-1] for l in subprocess.run(
     ['nm', '-D', '--defined-only', tc + '/lib/libScePigletv2VSH.so'],
     capture_output=True, text=True, check=True).stdout.splitlines() if l.strip())
 
+# the calls that are counted and timed (ps4_perf.cpp): slot, bytes
+PROF = {
+    'glTexImage2D': ('PS4_GL_TEXIMAGE', '0'),
+    'glCompressedTexImage2D': ('PS4_GL_COMPTEXIMAGE', '0'),
+    'glTexStorage2DEXT': ('PS4_GL_TEXSTORAGE', '0'),
+    'glTexSubImage2D': ('PS4_GL_TEXSUBIMAGE', '0'),
+    'glCompressedTexSubImage2D': ('PS4_GL_COMPTEXSUBIMAGE', '0'),
+    'glGenerateMipmap': ('PS4_GL_GENMIPMAP', '0'),
+    'glBufferData': ('PS4_GL_BUFFERDATA', '(uint64_t)size'),
+    'glBufferSubData': ('PS4_GL_BUFFERSUBDATA', '(uint64_t)size'),
+    'glDrawElements': ('PS4_GL_DRAWELEMENTS', '0'),
+    'glDrawArrays': ('PS4_GL_DRAWARRAYS', '0'),
+    'glCopyTexSubImage2D': ('PS4_GL_COPYTEXSUBIMAGE', '0'),
+    'glReadPixels': ('PS4_GL_READPIXELS', '0'),
+    'glClear': ('PS4_GL_CLEAR', '0'),
+    'glGetError': ('PS4_GL_GETERROR', '0'),
+    'glGetIntegerv': ('PS4_GL_GETINTEGER', '0'),
+    'glIsEnabled': ('PS4_GL_GETINTEGER', '0'),
+    'glGetVertexAttribiv': ('PS4_GL_GETINTEGER', '0'),
+    'glCompileShader': ('PS4_GL_COMPILELINK', '0'),
+    'glLinkProgram': ('PS4_GL_COMPILELINK', '0'),
+}
+
 protos = {}
 for m in re.finditer(r'GL_APICALL\s+(.*?)\s*GL_APIENTRY\s+(gl\w+)\s*\((.*?)\)\s*;', src, re.S):
     ret, name, params = ' '.join(m.group(1).split()), m.group(2), ' '.join(m.group(3).split())
@@ -43,6 +66,16 @@ for name in sorted(protos):
                 args.append('a%d' % i)
         decl = ', '.join(decl_parts)
     call = '%s(%s)' % (name, ', '.join(args))
+    if name in PROF:
+        slot, nbytes = PROF[name]
+        end = 'PS4_PerfGLEnd(%s, t0, %s);' % (slot, nbytes)
+        if ret != 'void':
+            body = 'uint64_t t0 = PS4_PerfGLBegin(); %s r = %s; %s return r;' % (ret, call, end)
+        else:
+            body = 'uint64_t t0 = PS4_PerfGLBegin(); %s; %s' % (call, end)
+        out.append('static %s GL_APIENTRY w_%s(%s) { %s }' % (ret, name, decl, body))
+        names.append(name)
+        continue
     body = ('return ' + call) if ret != 'void' else call
     out.append('static %s GL_APIENTRY w_%s(%s) { %s; }' % (ret, name, decl, body))
     names.append(name)

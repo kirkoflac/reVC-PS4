@@ -19,6 +19,14 @@ namespace gl3 {
 #include "shaders/header_vs.inc"
 #include "shaders/header_fs.inc"
 
+#ifdef LIBRW_PS4
+// librw's messages in the PS4 log (stdout isn't the log on hardware)
+extern "C" int PS4_Printf(const char *fmt, ...);
+#define printf PS4_Printf
+#define fprintf(stream, ...) PS4_Printf(__VA_ARGS__)
+#endif
+
+
 UniformRegistry uniformRegistry;
 static char nameBuffer[(MAX_UNIFORMS + MAX_BLOCKS)*32];	// static because memory system isn't up yet when we register
 static uint32 nameBufPtr;

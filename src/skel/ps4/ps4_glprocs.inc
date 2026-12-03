@@ -13,19 +13,19 @@ static void GL_APIENTRY w_glBlendEquation(GLenum mode) { glBlendEquation(mode); 
 static void GL_APIENTRY w_glBlendEquationSeparate(GLenum modeRGB, GLenum modeAlpha) { glBlendEquationSeparate(modeRGB, modeAlpha); }
 static void GL_APIENTRY w_glBlendFunc(GLenum sfactor, GLenum dfactor) { glBlendFunc(sfactor, dfactor); }
 static void GL_APIENTRY w_glBlendFuncSeparate(GLenum sfactorRGB, GLenum dfactorRGB, GLenum sfactorAlpha, GLenum dfactorAlpha) { glBlendFuncSeparate(sfactorRGB, dfactorRGB, sfactorAlpha, dfactorAlpha); }
-static void GL_APIENTRY w_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) { glBufferData(target, size, data, usage); }
-static void GL_APIENTRY w_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) { glBufferSubData(target, offset, size, data); }
+static void GL_APIENTRY w_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) { uint64_t t0 = PS4_PerfGLBegin(); glBufferData(target, size, data, usage); PS4_PerfGLEnd(PS4_GL_BUFFERDATA, t0, (uint64_t)size); }
+static void GL_APIENTRY w_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) { uint64_t t0 = PS4_PerfGLBegin(); glBufferSubData(target, offset, size, data); PS4_PerfGLEnd(PS4_GL_BUFFERSUBDATA, t0, (uint64_t)size); }
 static GLenum GL_APIENTRY w_glCheckFramebufferStatus(GLenum target) { return glCheckFramebufferStatus(target); }
-static void GL_APIENTRY w_glClear(GLbitfield mask) { glClear(mask); }
+static void GL_APIENTRY w_glClear(GLbitfield mask) { uint64_t t0 = PS4_PerfGLBegin(); glClear(mask); PS4_PerfGLEnd(PS4_GL_CLEAR, t0, 0); }
 static void GL_APIENTRY w_glClearColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) { glClearColor(red, green, blue, alpha); }
 static void GL_APIENTRY w_glClearDepthf(GLfloat d) { glClearDepthf(d); }
 static void GL_APIENTRY w_glClearStencil(GLint s) { glClearStencil(s); }
 static void GL_APIENTRY w_glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha) { glColorMask(red, green, blue, alpha); }
-static void GL_APIENTRY w_glCompileShader(GLuint shader) { glCompileShader(shader); }
-static void GL_APIENTRY w_glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) { glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data); }
-static void GL_APIENTRY w_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) { glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, data); }
+static void GL_APIENTRY w_glCompileShader(GLuint shader) { uint64_t t0 = PS4_PerfGLBegin(); glCompileShader(shader); PS4_PerfGLEnd(PS4_GL_COMPILELINK, t0, 0); }
+static void GL_APIENTRY w_glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) { uint64_t t0 = PS4_PerfGLBegin(); glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data); PS4_PerfGLEnd(PS4_GL_COMPTEXIMAGE, t0, 0); }
+static void GL_APIENTRY w_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) { uint64_t t0 = PS4_PerfGLBegin(); glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, data); PS4_PerfGLEnd(PS4_GL_COMPTEXSUBIMAGE, t0, 0); }
 static void GL_APIENTRY w_glCopyTexImage2D(GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border) { glCopyTexImage2D(target, level, internalformat, x, y, width, height, border); }
-static void GL_APIENTRY w_glCopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height) { glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
+static void GL_APIENTRY w_glCopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height) { uint64_t t0 = PS4_PerfGLBegin(); glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); PS4_PerfGLEnd(PS4_GL_COPYTEXSUBIMAGE, t0, 0); }
 static GLuint GL_APIENTRY w_glCreateProgram(void) { return glCreateProgram(); }
 static GLuint GL_APIENTRY w_glCreateShader(GLenum type) { return glCreateShader(type); }
 static void GL_APIENTRY w_glCullFace(GLenum mode) { glCullFace(mode); }
@@ -42,9 +42,9 @@ static void GL_APIENTRY w_glDepthRangef(GLfloat n, GLfloat f) { glDepthRangef(n,
 static void GL_APIENTRY w_glDetachShader(GLuint program, GLuint shader) { glDetachShader(program, shader); }
 static void GL_APIENTRY w_glDisable(GLenum cap) { glDisable(cap); }
 static void GL_APIENTRY w_glDisableVertexAttribArray(GLuint index) { glDisableVertexAttribArray(index); }
-static void GL_APIENTRY w_glDrawArrays(GLenum mode, GLint first, GLsizei count) { glDrawArrays(mode, first, count); }
+static void GL_APIENTRY w_glDrawArrays(GLenum mode, GLint first, GLsizei count) { uint64_t t0 = PS4_PerfGLBegin(); glDrawArrays(mode, first, count); PS4_PerfGLEnd(PS4_GL_DRAWARRAYS, t0, 0); }
 static void GL_APIENTRY w_glDrawArraysInstancedEXT(GLenum mode, GLint start, GLsizei count, GLsizei primcount) { glDrawArraysInstancedEXT(mode, start, count, primcount); }
-static void GL_APIENTRY w_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { glDrawElements(mode, count, type, indices); }
+static void GL_APIENTRY w_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { uint64_t t0 = PS4_PerfGLBegin(); glDrawElements(mode, count, type, indices); PS4_PerfGLEnd(PS4_GL_DRAWELEMENTS, t0, 0); }
 static void GL_APIENTRY w_glDrawElementsInstancedEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { glDrawElementsInstancedEXT(mode, count, type, indices, primcount); }
 static void GL_APIENTRY w_glEnable(GLenum cap) { glEnable(cap); }
 static void GL_APIENTRY w_glEnableVertexAttribArray(GLuint index) { glEnableVertexAttribArray(index); }
@@ -59,17 +59,17 @@ static void GL_APIENTRY w_glGenFramebuffers(GLsizei n, GLuint *framebuffers) { g
 static void GL_APIENTRY w_glGenQueriesEXT(GLsizei n, GLuint *ids) { glGenQueriesEXT(n, ids); }
 static void GL_APIENTRY w_glGenRenderbuffers(GLsizei n, GLuint *renderbuffers) { glGenRenderbuffers(n, renderbuffers); }
 static void GL_APIENTRY w_glGenTextures(GLsizei n, GLuint *textures) { glGenTextures(n, textures); }
-static void GL_APIENTRY w_glGenerateMipmap(GLenum target) { glGenerateMipmap(target); }
+static void GL_APIENTRY w_glGenerateMipmap(GLenum target) { uint64_t t0 = PS4_PerfGLBegin(); glGenerateMipmap(target); PS4_PerfGLEnd(PS4_GL_GENMIPMAP, t0, 0); }
 static void GL_APIENTRY w_glGetActiveAttrib(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name) { glGetActiveAttrib(program, index, bufSize, length, size, type, name); }
 static void GL_APIENTRY w_glGetActiveUniform(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name) { glGetActiveUniform(program, index, bufSize, length, size, type, name); }
 static void GL_APIENTRY w_glGetAttachedShaders(GLuint program, GLsizei maxCount, GLsizei *count, GLuint *shaders) { glGetAttachedShaders(program, maxCount, count, shaders); }
 static GLint GL_APIENTRY w_glGetAttribLocation(GLuint program, const GLchar *name) { return glGetAttribLocation(program, name); }
 static void GL_APIENTRY w_glGetBooleanv(GLenum pname, GLboolean *data) { glGetBooleanv(pname, data); }
 static void GL_APIENTRY w_glGetBufferParameteriv(GLenum target, GLenum pname, GLint *params) { glGetBufferParameteriv(target, pname, params); }
-static GLenum GL_APIENTRY w_glGetError(void) { return glGetError(); }
+static GLenum GL_APIENTRY w_glGetError(void) { uint64_t t0 = PS4_PerfGLBegin(); GLenum r = glGetError(); PS4_PerfGLEnd(PS4_GL_GETERROR, t0, 0); return r; }
 static void GL_APIENTRY w_glGetFloatv(GLenum pname, GLfloat *data) { glGetFloatv(pname, data); }
 static void GL_APIENTRY w_glGetFramebufferAttachmentParameteriv(GLenum target, GLenum attachment, GLenum pname, GLint *params) { glGetFramebufferAttachmentParameteriv(target, attachment, pname, params); }
-static void GL_APIENTRY w_glGetIntegerv(GLenum pname, GLint *data) { glGetIntegerv(pname, data); }
+static void GL_APIENTRY w_glGetIntegerv(GLenum pname, GLint *data) { uint64_t t0 = PS4_PerfGLBegin(); glGetIntegerv(pname, data); PS4_PerfGLEnd(PS4_GL_GETINTEGER, t0, 0); }
 static void GL_APIENTRY w_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei *length, GLchar *infoLog) { glGetProgramInfoLog(program, bufSize, length, infoLog); }
 static void GL_APIENTRY w_glGetProgramiv(GLuint program, GLenum pname, GLint *params) { glGetProgramiv(program, pname, params); }
 static void GL_APIENTRY w_glGetQueryObjecti64vEXT(GLuint id, GLenum pname, GLint64 *params) { glGetQueryObjecti64vEXT(id, pname, params); }
@@ -89,11 +89,11 @@ static void GL_APIENTRY w_glGetUniformfv(GLuint program, GLint location, GLfloat
 static void GL_APIENTRY w_glGetUniformiv(GLuint program, GLint location, GLint *params) { glGetUniformiv(program, location, params); }
 static void GL_APIENTRY w_glGetVertexAttribPointerv(GLuint index, GLenum pname, void **pointer) { glGetVertexAttribPointerv(index, pname, pointer); }
 static void GL_APIENTRY w_glGetVertexAttribfv(GLuint index, GLenum pname, GLfloat *params) { glGetVertexAttribfv(index, pname, params); }
-static void GL_APIENTRY w_glGetVertexAttribiv(GLuint index, GLenum pname, GLint *params) { glGetVertexAttribiv(index, pname, params); }
+static void GL_APIENTRY w_glGetVertexAttribiv(GLuint index, GLenum pname, GLint *params) { uint64_t t0 = PS4_PerfGLBegin(); glGetVertexAttribiv(index, pname, params); PS4_PerfGLEnd(PS4_GL_GETINTEGER, t0, 0); }
 static void GL_APIENTRY w_glHint(GLenum target, GLenum mode) { glHint(target, mode); }
 static void GL_APIENTRY w_glInsertEventMarkerEXT(GLsizei length, const GLchar *marker) { glInsertEventMarkerEXT(length, marker); }
 static GLboolean GL_APIENTRY w_glIsBuffer(GLuint buffer) { return glIsBuffer(buffer); }
-static GLboolean GL_APIENTRY w_glIsEnabled(GLenum cap) { return glIsEnabled(cap); }
+static GLboolean GL_APIENTRY w_glIsEnabled(GLenum cap) { uint64_t t0 = PS4_PerfGLBegin(); GLboolean r = glIsEnabled(cap); PS4_PerfGLEnd(PS4_GL_GETINTEGER, t0, 0); return r; }
 static GLboolean GL_APIENTRY w_glIsFramebuffer(GLuint framebuffer) { return glIsFramebuffer(framebuffer); }
 static GLboolean GL_APIENTRY w_glIsProgram(GLuint program) { return glIsProgram(program); }
 static GLboolean GL_APIENTRY w_glIsQueryEXT(GLuint id) { return glIsQueryEXT(id); }
@@ -101,13 +101,13 @@ static GLboolean GL_APIENTRY w_glIsRenderbuffer(GLuint renderbuffer) { return gl
 static GLboolean GL_APIENTRY w_glIsShader(GLuint shader) { return glIsShader(shader); }
 static GLboolean GL_APIENTRY w_glIsTexture(GLuint texture) { return glIsTexture(texture); }
 static void GL_APIENTRY w_glLineWidth(GLfloat width) { glLineWidth(width); }
-static void GL_APIENTRY w_glLinkProgram(GLuint program) { glLinkProgram(program); }
+static void GL_APIENTRY w_glLinkProgram(GLuint program) { uint64_t t0 = PS4_PerfGLBegin(); glLinkProgram(program); PS4_PerfGLEnd(PS4_GL_COMPILELINK, t0, 0); }
 static void GL_APIENTRY w_glPixelStorei(GLenum pname, GLint param) { glPixelStorei(pname, param); }
 static void GL_APIENTRY w_glPolygonOffset(GLfloat factor, GLfloat units) { glPolygonOffset(factor, units); }
 static void GL_APIENTRY w_glPopGroupMarkerEXT(void) { glPopGroupMarkerEXT(); }
 static void GL_APIENTRY w_glPushGroupMarkerEXT(GLsizei length, const GLchar *marker) { glPushGroupMarkerEXT(length, marker); }
 static void GL_APIENTRY w_glQueryCounterEXT(GLuint id, GLenum target) { glQueryCounterEXT(id, target); }
-static void GL_APIENTRY w_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) { glReadPixels(x, y, width, height, format, type, pixels); }
+static void GL_APIENTRY w_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) { uint64_t t0 = PS4_PerfGLBegin(); glReadPixels(x, y, width, height, format, type, pixels); PS4_PerfGLEnd(PS4_GL_READPIXELS, t0, 0); }
 static void GL_APIENTRY w_glReleaseShaderCompiler(void) { glReleaseShaderCompiler(); }
 static void GL_APIENTRY w_glRenderbufferStorage(GLenum target, GLenum internalformat, GLsizei width, GLsizei height) { glRenderbufferStorage(target, internalformat, width, height); }
 static void GL_APIENTRY w_glSampleCoverage(GLfloat value, GLboolean invert) { glSampleCoverage(value, invert); }
@@ -120,13 +120,13 @@ static void GL_APIENTRY w_glStencilMask(GLuint mask) { glStencilMask(mask); }
 static void GL_APIENTRY w_glStencilMaskSeparate(GLenum face, GLuint mask) { glStencilMaskSeparate(face, mask); }
 static void GL_APIENTRY w_glStencilOp(GLenum fail, GLenum zfail, GLenum zpass) { glStencilOp(fail, zfail, zpass); }
 static void GL_APIENTRY w_glStencilOpSeparate(GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass) { glStencilOpSeparate(face, sfail, dpfail, dppass); }
-static void GL_APIENTRY w_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) { glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
+static void GL_APIENTRY w_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) { uint64_t t0 = PS4_PerfGLBegin(); glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); PS4_PerfGLEnd(PS4_GL_TEXIMAGE, t0, 0); }
 static void GL_APIENTRY w_glTexParameterf(GLenum target, GLenum pname, GLfloat param) { glTexParameterf(target, pname, param); }
 static void GL_APIENTRY w_glTexParameterfv(GLenum target, GLenum pname, const GLfloat *params) { glTexParameterfv(target, pname, params); }
 static void GL_APIENTRY w_glTexParameteri(GLenum target, GLenum pname, GLint param) { glTexParameteri(target, pname, param); }
 static void GL_APIENTRY w_glTexParameteriv(GLenum target, GLenum pname, const GLint *params) { glTexParameteriv(target, pname, params); }
-static void GL_APIENTRY w_glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) { glTexStorage2DEXT(target, levels, internalformat, width, height); }
-static void GL_APIENTRY w_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels) { glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
+static void GL_APIENTRY w_glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) { uint64_t t0 = PS4_PerfGLBegin(); glTexStorage2DEXT(target, levels, internalformat, width, height); PS4_PerfGLEnd(PS4_GL_TEXSTORAGE, t0, 0); }
+static void GL_APIENTRY w_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels) { uint64_t t0 = PS4_PerfGLBegin(); glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); PS4_PerfGLEnd(PS4_GL_TEXSUBIMAGE, t0, 0); }
 static void GL_APIENTRY w_glTextureStorage2DEXT(GLuint texture, GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) { glTextureStorage2DEXT(texture, target, levels, internalformat, width, height); }
 static void GL_APIENTRY w_glUniform1f(GLint location, GLfloat v0) { glUniform1f(location, v0); }
 static void GL_APIENTRY w_glUniform1fv(GLint location, GLsizei count, const GLfloat *value) { glUniform1fv(location, count, value); }

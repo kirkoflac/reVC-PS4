@@ -94,7 +94,34 @@ initLevelTracking(Raster *raster, Gl3Raster *natras)
 	natras->levelsDefined = 0;
 	natras->mipComplete = false;
 	natras->npot = !isPow2(raster->width) || !isPow2(raster->height);
+	natras->immutable = false;
+	natras->storageLevels = 0;
 }
+
+#ifdef LIBRW_PS4
+#ifndef GL_RGBA8_OES
+#define GL_RGBA8_OES 0x8058
+#endif
+#ifndef GL_RGB8_OES
+#define GL_RGB8_OES 0x8051
+#endif
+// Allocates all <levels> levels of the bound texture at once
+// (glTexStorage2DEXT). False (nothing allocated) without the extension or if
+// Piglet refuses the format: the caller goes the glTexImage2D way.
+static bool
+allocateStorage(Raster *raster, Gl3Raster *natras, GLenum sizedFormat, int32 levels)
+{
+	if(gl3Caps.texStorage2D == nil || levels < 1 || levels > 15)
+		return false;
+	while(glGetError() != GL_NO_ERROR);
+	gl3Caps.texStorage2D(GL_TEXTURE_2D, levels, sizedFormat, raster->width, raster->height);
+	if(glGetError() != GL_NO_ERROR)
+		return false;
+	natras->immutable = true;
+	natras->storageLevels = levels;
+	return true;
+}
+#endif
 
 // GLES 2.0 without GL_OES_texture_npot: a texture whose size isn't a power of
 // two is only complete with CLAMP_TO_EDGE (GL's default is REPEAT). For the
@@ -120,6 +147,11 @@ levelUploaded(Raster *raster, Gl3Raster *natras, int32 level)
 	int32 full = fullMipChain(raster->originalWidth, raster->originalHeight);
 	natras->mipComplete = full <= 16 && natras->levelsDefined == (uint16)((1<<full)-1);
 #ifdef LIBRW_PS4
+	// with glTexStorage the chain is complete once every allocated level is
+	// filled (it needn't go down to 1x1)
+	if(natras->immutable)
+		natras->mipComplete = natras->storageLevels > 1 &&
+			natras->levelsDefined == (uint16)((1<<natras->storageLevels)-1);
 	if(natras->npot && !gl3Caps.npotSupported)
 		natras->mipComplete = false;
 #endif
@@ -193,9 +225,27 @@ rasterCreateTexture(Raster *raster)
 	initLevelTracking(raster, natras);
 	glGenTextures(1, &natras->texid);
 	uint32 prev = bindTexture(natras->texid);
+#ifdef LIBRW_PS4
+	{
+		// every level the texture can have: the mip chain (or room for
+		// glGenerateMipmap), one level otherwise
+		bool canMip = !natras->npot || gl3Caps.npotSupported;
+		int32 levels = 1;
+		if(canMip && natras->autogenMipmap)
+			levels = fullMipChain(raster->width, raster->height);
+		else if(canMip && (raster->format & Raster::MIPMAP))
+			levels = natras->numLevels;
+		GLenum sized = natras->format == GL_RGB ? GL_RGB8_OES : GL_RGBA8_OES;
+		if(!allocateStorage(raster, natras, sized, levels))
+			glTexImage2D(GL_TEXTURE_2D, 0, texInternalFormat(natras),
+			             raster->width, raster->height,
+			             0, natras->format, natras->type, nil);
+	}
+#else
 	glTexImage2D(GL_TEXTURE_2D, 0, texInternalFormat(natras),
 	             raster->width, raster->height,
 	             0, natras->format, natras->type, nil);
+#endif
 	npotDefaults(natras);
 	// TODO: allocate other levels...probably
 #ifndef LIBRW_PS4
@@ -414,7 +464,11 @@ allocateDXT(Raster *raster, int32 dxt, int32 numLevels, bool32 hasAlpha)
 	initLevelTracking(raster, natras);
 	glGenTextures(1, &natras->texid);
 	uint32 prev = bindTexture(natras->texid);
-#ifndef LIBRW_PS4
+#ifdef LIBRW_PS4
+	// the TXD's levels, allocated at once
+	if(!natras->npot || gl3Caps.npotSupported)
+		allocateStorage(raster, natras, natras->internalFormat, natras->numLevels);
+#else
 	// (GLES: compressed levels are only defined by glCompressedTexImage2D)
 	glTexImage2D(GL_TEXTURE_2D, 0, natras->internalFormat,
 	             raster->width, raster->height,
@@ -664,6 +718,46 @@ rasterUnlock(Raster *raster, int32 level)
 	case Raster::CAMERATEXTURE:
 		if(raster->privateFlags & Raster::LOCKWRITE){
 			uint32 prev = bindTexture(natras->texid);
+#ifdef LIBRW_PS4
+			if(natras->immutable){
+				bool ok = level < natras->storageLevels;
+				if(ok){
+					while(glGetError() != GL_NO_ERROR);
+					if(natras->isCompressed)
+						glCompressedTexSubImage2D(GL_TEXTURE_2D, level, 0, 0,
+							raster->width, raster->height, natras->internalFormat,
+							getLevelSize(raster, level), raster->pixels);
+					else{
+						glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+						glTexSubImage2D(GL_TEXTURE_2D, level, 0, 0,
+							raster->width, raster->height,
+							natras->format, natras->type, raster->pixels);
+					}
+					ok = glGetError() == GL_NO_ERROR;
+				}
+				if(natras->isCompressed && natras->backingStore){
+					assert(level < natras->backingStore->numlevels);
+					memcpy(natras->backingStore->levels[level].data, raster->pixels,
+						natras->backingStore->levels[level].size);
+				}
+				if(ok)
+					levelUploaded(raster, natras, level);
+				if(level == 0 && natras->autogenMipmap){
+					if(!natras->isCompressed && natras->storageLevels > 1){
+						glGenerateMipmap(GL_TEXTURE_2D);
+						// all levels are there now
+						natras->levelsDefined = (uint16)((1<<natras->storageLevels)-1);
+						natras->mipComplete = true;
+						natras->filterMode = 0;
+					}else{
+						natras->autogenMipmap = 0;
+						natras->filterMode = 0;
+					}
+				}
+				bindTexture(prev);
+				goto unlocked;
+			}
+#endif
 			if(natras->isCompressed){
 				glCompressedTexImage2D(GL_TEXTURE_2D, level, natras->internalFormat,
 					raster->width, raster->height, 0,
@@ -704,6 +798,9 @@ rasterUnlock(Raster *raster, int32 level)
 		// TODO: write?
 		break;
 	}
+#ifdef LIBRW_PS4
+unlocked:
+#endif
 
 	rwFree(raster->pixels);
 	raster->pixels = nil;
@@ -954,6 +1051,8 @@ createNativeRaster(void *object, int32 offset, int32)
 	ras->fbo = 0;
 	ras->fboMate = nil;
 	ras->backingStore = nil;
+	ras->immutable = false;
+	ras->storageLevels = 0;
 	return object;
 }
 
@@ -1025,6 +1124,8 @@ copyNativeRaster(void *dst, void *, int32 offset, int32)
 	d->fbo = 0;
 	d->fboMate = nil;
 	d->backingStore = nil;
+	d->immutable = false;
+	d->storageLevels = 0;
 	return dst;
 }
 

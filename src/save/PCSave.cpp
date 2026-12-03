@@ -19,7 +19,7 @@ C_PcSave PcSaveHelper;
 void
 C_PcSave::SetSaveDirectory(const char *path)
 {
-#if defined ANDROID || defined __APPLE__
+#if defined ANDROID || defined __APPLE__ || defined __PS4__
 	sprintf(DefaultPCSaveFileName, "%s/%s", path, "GTAVCsf");
 #if defined ANDROID
     debug("SetSaveDirectory: %s", DefaultPCSaveFileName);

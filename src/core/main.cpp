@@ -77,6 +77,15 @@
 #include "VarConsole.h"
 #ifdef USE_OUR_VERSIONING
 #include "GitSHA1.h"
+#ifdef __PS4__
+#include "ps4_platform.h"
+// the frame time of each part in the log (ps4_perf.cpp)
+#define PHASE_BEGIN(p) PS4_PhaseBegin(PS4_PHASE_##p)
+#define PHASE_END(p) PS4_PhaseEnd(PS4_PHASE_##p)
+#else
+#define PHASE_BEGIN(p)
+#define PHASE_END(p)
+#endif
 #endif
 
 GlobalScene Scene;
@@ -1550,12 +1559,16 @@ Idle(void *arg)
 	CPointLights::InitPerFrame();
 
 	tbStartTimer(0, "CGame::Process");
+	PHASE_BEGIN(PROCESS);
 	CGame::Process();
+	PHASE_END(PROCESS);
 	tbEndTimer("CGame::Process");
 	POP_MEMID();
 
 	tbStartTimer(0, "DMAudio.Service");
+	PHASE_BEGIN(AUDIO);
 	DMAudio.Service();
+	PHASE_END(AUDIO);
 	tbEndTimer("DMAudio.Service");
 
 	if(CGame::bDemoMode && CTimer::GetTimeInMilliseconds() > (3*60 + 30)*1000 && !CCutsceneMgr::IsCutsceneProcessing()){
@@ -1587,6 +1600,7 @@ Idle(void *arg)
 #endif
 
 		tbStartTimer(0, "CnstrRenderList");
+		PHASE_BEGIN(RENDERLIST);
 #ifdef PC_WATER
 		CWaterLevel::PreCalcWaterGeometry();
 #endif
@@ -1601,6 +1615,7 @@ Idle(void *arg)
 
 		tbStartTimer(0, "PreRender");
 		CRenderer::PreRender();
+		PHASE_END(RENDERLIST);
 		tbEndTimer("PreRender");
 
 #ifdef FIX_BUGS
@@ -1628,15 +1643,19 @@ Idle(void *arg)
 #endif
 
 		tbStartTimer(0, "RenderScene");
+		PHASE_BEGIN(SCENE);
 		RenderScene();
+		PHASE_END(SCENE);
 		tbEndTimer("RenderScene");
 
 #ifdef EXTENDED_PIPELINES
 		CustomPipes::EnvMapRender();
 #endif
 
+		PHASE_BEGIN(EFFECTS);
 		RenderDebugShit();
 		RenderEffects();
+		PHASE_END(EFFECTS);
 
 		if((TheCamera.m_BlurType == MOTION_BLUR_NONE || TheCamera.m_BlurType == MOTION_BLUR_LIGHT_SCENE) &&
 		   TheCamera.m_ScreenReductionPercentage > 0.0f)
@@ -1649,11 +1668,15 @@ Idle(void *arg)
 #endif
 
 		tbStartTimer(0, "RenderMotionBlur");
+		PHASE_BEGIN(BLUR);
 		TheCamera.RenderMotionBlur();
+		PHASE_END(BLUR);
 		tbEndTimer("RenderMotionBlur");
 
 		tbStartTimer(0, "Render2dStuff");
+		PHASE_BEGIN(2D);
 		Render2dStuff();
+		PHASE_END(2D);
 		tbEndTimer("Render2dStuff");
 	}else{
 		CDraw::CalculateAspectRatio();
@@ -1669,6 +1692,7 @@ Idle(void *arg)
 	}
 
 	tbStartTimer(0, "RenderMenus");
+	PHASE_BEGIN(MENUS);
 	RenderMenus();
 	tbEndTimer("RenderMenus");
 
@@ -1683,6 +1707,7 @@ Idle(void *arg)
 
 	tbStartTimer(0, "Render2dStuff-Fade");
 	Render2dStuffAfterFade();
+	PHASE_END(MENUS);
 	tbEndTimer("Render2dStuff-Fade");
 	// CCredits::Render(); // They added it to function above and also forgot it here
 #ifdef XBOX_MESSAGE_SCREEN
@@ -1692,7 +1717,9 @@ Idle(void *arg)
 	if (gbShowTimebars)
 		tbDisplay();
 
+	PHASE_BEGIN(END);
 	DoRWStuffEndOfFrame();
+	PHASE_END(END);
 
 	POP_MEMID();	// MEMID_RENDER
 

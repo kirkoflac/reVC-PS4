@@ -16,6 +16,14 @@
 #include "rwgl3shader.h"
 #include "rwgl3impl.h"
 
+#ifdef LIBRW_PS4
+// librw's messages in the PS4 log (stdout isn't the log on hardware)
+extern "C" int PS4_Printf(const char *fmt, ...);
+#define printf PS4_Printf
+#define fprintf(stream, ...) PS4_Printf(__VA_ARGS__)
+#endif
+
+
 #define PLUGIN_ID 0
 
 namespace rw {
@@ -1647,6 +1655,10 @@ createMainFbo(void)
 		ok = tryDepthFormat(GL_DEPTH24_STENCIL8_OES, true, w, h);
 	if(!ok && hasExtension(exts, "GL_OES_depth24"))
 		ok = tryDepthFormat(GL_DEPTH_COMPONENT24_OES, false, w, h);
+	// Piglet has no 24-bit depth but GL_OES_depth32; 16 bits is too little
+	// for a city drawn out to hundreds of metres
+	if(!ok && hasExtension(exts, "GL_OES_depth32"))
+		ok = tryDepthFormat(0x81A7 /* GL_DEPTH_COMPONENT32_OES */, false, w, h);
 	if(!ok)
 		ok = tryDepthFormat(GL_DEPTH_COMPONENT16, false, w, h);
 	printf("[gl] main FBO %dx%d, depth 0x%x%s: %s\n", w, h, glGlobals.depthFormat,
@@ -1825,6 +1837,13 @@ startPS4(void)
 	gl3Caps.npotSupported = hasExtension(exts, "GL_OES_texture_npot") ||
 		hasExtension(exts, "GL_ARB_texture_non_power_of_two");
 	printf("[gl] extensions: %s\n", exts ? exts : "(none)");
+	// one allocation per texture instead of one per level (Piglet allocates
+	// GPU memory at every glTexImage2D: ioQuake3-PS4 measured ~5 ms a call)
+	gl3Caps.texStorage2D = nil;
+	if(hasExtension(exts, "GL_EXT_texture_storage"))
+		gl3Caps.texStorage2D = (void (*)(uint32, int32, uint32, int32, int32))
+			PS4GL_GetProcAddress("glTexStorage2DEXT");
+	printf("[gl] glTexStorage2DEXT: %s\n", gl3Caps.texStorage2D ? "yes" : "no");
 
 	if(!createMainFbo())
 		return 0;

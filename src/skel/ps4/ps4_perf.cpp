@@ -1,0 +1,128 @@
+// ps4_perf.cpp -- where the frame time goes, in the log every 2 seconds:
+// frames per second, the time of each part of the game's frame (PS4_PhaseBegin
+// / PS4_PhaseEnd in core/main.cpp), and the calls into the GL driver that can
+// be slow on Piglet (texture and buffer allocation, uploads, draws), counted
+// and timed by the GL wrappers (ps4_gl.cpp), plus the streaming memory.
+
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "common.h"
+#include "Streaming.h"
+#include "ps4_platform.h"
+
+#if defined(__FreeBSD__)
+extern "C" uint64_t sceKernelReadTsc(void);
+extern "C" uint64_t sceKernelGetTscFrequency(void);
+static uint64_t Ticks(void) { return sceKernelReadTsc(); }
+static double TicksPerMs(void)
+{
+	static double f;
+	if(f == 0.0) f = sceKernelGetTscFrequency() / 1000.0;
+	return f;
+}
+#else
+static uint64_t Ticks(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec*1000000000ull + ts.tv_nsec;
+}
+static double TicksPerMs(void) { return 1e6; }
+#endif
+
+static const char *s_phaseNames[PS4_NUM_PHASES] = {
+	"process", "audio", "renderlist", "scene", "effects", "blur", "2d", "menus+fade", "end"
+};
+static const char *s_glNames[PS4_NUM_GLSLOTS] = {
+	"TexImage", "CompTexImage", "TexStorage", "TexSubImage", "CompTexSubImage", "GenMipmap",
+	"BufferData", "BufferSubData", "DrawElements", "DrawArrays", "CopyTexSubImage",
+	"ReadPixels", "Clear", "GetError", "GetInteger", "Compile+Link", "Swap"
+};
+
+static uint64_t s_phaseStart[PS4_NUM_PHASES];
+static uint64_t s_phaseTicks[PS4_NUM_PHASES];
+static uint64_t s_glTicks[PS4_NUM_GLSLOTS];
+static uint32_t s_glCalls[PS4_NUM_GLSLOTS];
+static uint64_t s_glBytes;	// glBufferData / BufferSubData sizes
+static uint64_t s_periodStart;
+static uint32_t s_frames;
+static uint64_t s_worstFrame, s_lastFrame;
+
+extern "C" void
+PS4_PhaseBegin(int phase)
+{
+	s_phaseStart[phase] = Ticks();
+}
+
+extern "C" void
+PS4_PhaseEnd(int phase)
+{
+	s_phaseTicks[phase] += Ticks() - s_phaseStart[phase];
+}
+
+extern "C" uint64_t
+PS4_PerfGLBegin(void)
+{
+	return Ticks();
+}
+
+extern "C" void
+PS4_PerfGLEnd(int slot, uint64_t start, uint64_t bytes)
+{
+	s_glTicks[slot] += Ticks() - start;
+	s_glCalls[slot]++;
+	s_glBytes += bytes;
+}
+
+// once per frame, from the swap
+extern "C" void
+PS4_PerfFrame(void)
+{
+	uint64_t now = Ticks();
+	if(s_periodStart == 0){
+		s_periodStart = s_lastFrame = now;
+		return;
+	}
+	if(now - s_lastFrame > s_worstFrame)
+		s_worstFrame = now - s_lastFrame;
+	s_lastFrame = now;
+	s_frames++;
+	double ms = (now - s_periodStart) / TicksPerMs();
+	if(ms < 2000.0)
+		return;
+
+	char line[1024];
+	int n = snprintf(line, sizeof(line), "[perf] %.1f fps (worst frame %.0f ms) | per frame ms:",
+		s_frames * 1000.0 / ms, s_worstFrame / TicksPerMs());
+	for(int i = 0; i < PS4_NUM_PHASES; i++)
+		if(s_phaseTicks[i])
+			n += snprintf(line+n, sizeof(line)-n, " %s %.1f", s_phaseNames[i],
+				s_phaseTicks[i] / TicksPerMs() / s_frames);
+	PS4_Log("%s", line);
+
+	n = snprintf(line, sizeof(line), "[perf] GL per frame (calls/ms):");
+	for(int i = 0; i < PS4_NUM_GLSLOTS; i++)
+		if(s_glCalls[i])
+			n += snprintf(line+n, sizeof(line)-n, " %s %.1f/%.2f", s_glNames[i],
+				(double)s_glCalls[i] / s_frames, s_glTicks[i] / TicksPerMs() / s_frames);
+	n += snprintf(line+n, sizeof(line)-n, " | buffer data %.0f KB/frame",
+		s_glBytes / 1024.0 / s_frames);
+	PS4_Log("%s", line);
+
+	size_t total = 0, used = 0;
+	PS4_MemStats(&total, &used);
+	PS4_Log("[perf] streamed models %zu KB, %d requested | heap %zu MB used | GL error 0x%x",
+		(size_t)CStreaming::ms_memoryUsed >> 10, (int)CStreaming::ms_numModelsRequested,
+		used >> 20, PS4GL_PollError());
+
+	memset(s_phaseTicks, 0, sizeof(s_phaseTicks));
+	memset(s_glTicks, 0, sizeof(s_glTicks));
+	memset(s_glCalls, 0, sizeof(s_glCalls));
+	s_glBytes = 0;
+	s_frames = 0;
+	s_worstFrame = 0;
+	s_periodStart = Ticks();
+}

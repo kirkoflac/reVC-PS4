@@ -60,6 +60,22 @@ int PS4GL_MakeCurrent(void);
 int PS4GL_HaveShaderCompiler(void);
 void *PS4GL_GetProcAddress(const char *name);
 void PS4GL_ShaderError(const char *what, const char *log);
+unsigned PS4GL_PollError(void);	// the first pending GL error (0: none), the rest cleared
+
+// ps4_perf.cpp: frame time in the log every 2 s
+enum { PS4_PHASE_PROCESS, PS4_PHASE_AUDIO, PS4_PHASE_RENDERLIST, PS4_PHASE_SCENE,
+	PS4_PHASE_EFFECTS, PS4_PHASE_BLUR, PS4_PHASE_2D, PS4_PHASE_MENUS, PS4_PHASE_END,
+	PS4_NUM_PHASES };
+enum { PS4_GL_TEXIMAGE, PS4_GL_COMPTEXIMAGE, PS4_GL_TEXSTORAGE, PS4_GL_TEXSUBIMAGE,
+	PS4_GL_COMPTEXSUBIMAGE, PS4_GL_GENMIPMAP, PS4_GL_BUFFERDATA, PS4_GL_BUFFERSUBDATA,
+	PS4_GL_DRAWELEMENTS, PS4_GL_DRAWARRAYS, PS4_GL_COPYTEXSUBIMAGE, PS4_GL_READPIXELS,
+	PS4_GL_CLEAR, PS4_GL_GETERROR, PS4_GL_GETINTEGER, PS4_GL_COMPILELINK, PS4_GL_SWAP,
+	PS4_NUM_GLSLOTS };
+void PS4_PhaseBegin(int phase);
+void PS4_PhaseEnd(int phase);
+uint64_t PS4_PerfGLBegin(void);
+void PS4_PerfGLEnd(int slot, uint64_t start, uint64_t bytes);
+void PS4_PerfFrame(void);
 const char *PS4GL_GetError(void);
 const char *PS4GL_GetShaccPathsTried(void);
 

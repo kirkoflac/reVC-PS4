@@ -155,12 +155,23 @@ PS4GL_SwapBuffers(void)
 	SDL_Event e;
 	while(SDL_PollEvent(&e)) {}
 	SDL_GL_SwapWindow(s_window);
+	PS4_PerfFrame();
 	const char *max = getenv("HOST_FRAMES");
 	if(max && s_frame >= atol(max)){
 		PS4_Log("[host] %ld frames, GL error 0x%x: done", s_frame, glGetError());
 		PS4_LogFlush();
 		_exit(0);
 	}
+}
+
+extern "C" unsigned
+PS4GL_PollError(void)
+{
+	GLenum first = glGetError(), e;
+	int n = 0;
+	if(first != GL_NO_ERROR)
+		while((e = glGetError()) != GL_NO_ERROR && ++n < 64);
+	return first;
 }
 
 extern "C" int PS4GL_HaveShaderCompiler(void) { return s_initOk && !getenv("HOST_NO_SHACC"); }

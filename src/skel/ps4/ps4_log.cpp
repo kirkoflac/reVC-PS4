@@ -69,6 +69,23 @@ PS4_Log(const char *fmt, ...)
 	pthread_mutex_unlock(&s_logMutex);
 }
 
+// printf-like, for code that ends its lines with \n (librw): one log line
+extern "C" int
+PS4_Printf(const char *fmt, ...)
+{
+	char buf[2048];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	size_t len = strlen(buf);
+	while(len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r'))
+		buf[--len] = '\0';
+	if(len > 0)
+		PS4_Log("%s", buf);
+	return n;
+}
+
 extern "C" void
 PS4_LogFlush(void)
 {
