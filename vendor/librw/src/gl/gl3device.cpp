@@ -1303,8 +1303,19 @@ setFrameBuffer(Camera *cam)
 			}
 			natfb->fboMate = zbuf;
 			natzb->fboMate = fbuf;
-			if(natfb->fbo)
+			if(natfb->fbo){
 				attachZbuffer(natzb->texid);
+#ifdef LIBRW_PS4
+				// GLES 2.0: colour and depth must be the same size
+				static int logged;
+				GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+				if(st != GL_FRAMEBUFFER_COMPLETE && logged < 8){
+					logged++;
+					printf("[gl] render target %dx%d with depth %dx%d: incomplete (0x%x)\n",
+						fbuf->width, fbuf->height, zbuf->width, zbuf->height, st);
+				}
+#endif
+			}
 		}
 	}else{
 		// remove z-buffer
