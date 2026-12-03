@@ -112,11 +112,20 @@ PS4_PerfFrame(void)
 		s_glBytes / 1024.0 / s_frames);
 	PS4_Log("%s", line);
 
-	size_t total = 0, used = 0;
-	PS4_MemStats(&total, &used);
-	PS4_Log("[perf] streamed models %zu KB, %d requested | heap %zu MB used | GL error 0x%x",
-		(size_t)CStreaming::ms_memoryUsed >> 10, (int)CStreaming::ms_numModelsRequested,
-		used >> 20, PS4GL_PollError());
+	// the heap and GL error only every 30 s: glGetError can make Piglet wait
+	// for the GPU (a 650-700 ms frame every 2 s while it was here)
+	static int reports;
+	if(++reports % 15 == 1){
+		uint64_t t0 = Ticks();
+		size_t total = 0, used = 0;
+		PS4_MemStats(&total, &used);
+		unsigned err = PS4GL_PollError();
+		PS4_Log("[perf] streamed models %zu KB, %d requested | heap %zu MB used | GL error 0x%x (checking took %.1f ms)",
+			(size_t)CStreaming::ms_memoryUsed >> 10, (int)CStreaming::ms_numModelsRequested,
+			used >> 20, err, (Ticks() - t0) / TicksPerMs());
+	}else
+		PS4_Log("[perf] streamed models %zu KB, %d requested",
+			(size_t)CStreaming::ms_memoryUsed >> 10, (int)CStreaming::ms_numModelsRequested);
 
 	memset(s_phaseTicks, 0, sizeof(s_phaseTicks));
 	memset(s_glTicks, 0, sizeof(s_glTicks));
@@ -125,4 +134,6 @@ PS4_PerfFrame(void)
 	s_frames = 0;
 	s_worstFrame = 0;
 	s_periodStart = Ticks();
+	// the report's own time isn't the game's: the next frame starts now
+	s_lastFrame = s_periodStart;
 }

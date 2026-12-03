@@ -309,7 +309,13 @@ setGlRenderState(uint32 state, uint32 value)
 	case RWGL_DEPTHTEST: curGlState.depthTest = value; break;
 	case RWGL_DEPTHFUNC: curGlState.depthFunc = value; break;
 	case RWGL_DEPTHMASK: curGlState.depthMask = value; break;
+#ifdef LIBRW_PS4
+	// no face culling on Piglet: the cars came out inside out (front faces
+	// culled; what was drawn into the screen FBO had the other winding)
+	case RWGL_CULL: curGlState.cullEnable = false; break;
+#else
 	case RWGL_CULL: curGlState.cullEnable = value; break;
+#endif
 	case RWGL_CULLFACE: curGlState.cullFace = value; break;
 	case RWGL_STENCIL: curGlState.stencilEnable = value; break;
 	case RWGL_STENCILFUNC: curGlState.stencilFunc = value; break;
