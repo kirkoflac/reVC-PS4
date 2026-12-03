@@ -133,6 +133,7 @@ void *PS4Backend::mixerProc(void *arg)
             break;
         }
     }
+    PS4_Log("[audio] mixer thread stopping");
     /* let the last buffer play out before the port can be closed */
     sceAudioOutOutput(self->mHandle, nullptr);
     PS4_Log("[audio] mixer thread stopped after %u buffers", rounds);
@@ -196,9 +197,11 @@ void PS4Backend::stop()
 {
     if(!mThreadRunning)
         return;
+    PS4_Log("[audio] stopping the mixer thread");
     mKillNow.store(true, std::memory_order_release);
     pthread_join(mThread, nullptr);
     mThreadRunning = false;
+    PS4_Log("[audio] mixer thread joined");
 }
 
 } // namespace

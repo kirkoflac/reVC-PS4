@@ -199,6 +199,30 @@ add_providers()
 {
 	SampleManager.SetNum3DProvidersAvailable(0);
 
+#ifdef __ORBIS__
+	// PS4: one device (the audio port), OpenAL Soft with EFX. No ALDeviceList:
+	// it opens the device, makes a context and destroys it again just to
+	// count the sources, and on hardware destroying that first context
+	// crashed (the log stopped after "256 sources").
+	{
+		static const char *names[] = { "OPENAL SOFT", "OPENAL SOFT EAX", "OPENAL SOFT EAX3" };
+		int n = 0;
+		for ( int i = 0; i < 3 && n < MAXPROVIDERS; i++, n++ )
+		{
+			providers[n].id = NULL;	// the default device: the PS4's audio port
+			strcpy(providers[n].name, names[i]);
+			providers[n].sources = 256;	// OpenAL Soft's default (the list counted 256)
+			providers[n].bSupportsFx = true;
+			SampleManager.Set3DProviderName(n, providers[n].name);
+		}
+		SampleManager.SetNum3DProvidersAvailable(n);
+		for ( int j = n; j < MAXPROVIDERS; j++ )
+			SampleManager.Set3DProviderName(j, NULL);
+		defaultProvider = 0;
+		return;
+	}
+#endif
+
 	static ALDeviceList DeviceList;
 	ALDeviceList *pDeviceList = &DeviceList;
 
@@ -1192,12 +1216,17 @@ cSampleManager::Terminate(void)
 	
 	if ( ALContext )
 	{
+		AUDLOG("[audio] shutting down: context");
 		alcMakeContextCurrent(NULL);
 		alcSuspendContext(ALContext);
 		alcDestroyContext(ALContext);
 	}
 	if ( ALDevice )
+	{
+		AUDLOG("[audio] shutting down: device");
 		alcCloseDevice(ALDevice);
+		AUDLOG("[audio] shut down");
+	}
 	
 	ALDevice = NULL;
 	ALContext = NULL;

@@ -227,6 +227,7 @@ void ALCcontext::init()
 
 bool ALCcontext::deinit()
 {
+    PS4STEP("[oal] context deinit");
     if(sLocalContext == this)
     {
         WARN("%p released while current on thread\n", voidp{this});

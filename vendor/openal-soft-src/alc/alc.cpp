@@ -3426,11 +3426,14 @@ START_API_FUNC
     ALCdevice *Device{ctx->mALDevice.get()};
 
     std::lock_guard<std::mutex> _{Device->StateLock};
+    PS4STEP("[oal] alcDestroyContext: deinit");
     if(!ctx->deinit() && Device->Flags.test(DeviceRunning))
     {
+        PS4STEP("[oal] alcDestroyContext: stopping the device");
         Device->Backend->stop();
         Device->Flags.reset(DeviceRunning);
     }
+    PS4STEP("[oal] alcDestroyContext: done");
 }
 END_API_FUNC
 

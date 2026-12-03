@@ -137,6 +137,7 @@ void StartEventThrd(ALCcontext *ctx)
 
 void StopEventThrd(ALCcontext *ctx)
 {
+    PS4STEP("[oal] stopping the event thread");
     RingBuffer *ring{ctx->mAsyncEvents.get()};
     auto evt_data = ring->getWriteVector().first;
     if(evt_data.len == 0)
@@ -152,6 +153,7 @@ void StopEventThrd(ALCcontext *ctx)
     ctx->mEventSem.post();
     if(ctx->mEventThread.joinable())
         ctx->mEventThread.join();
+    PS4STEP("[oal] event thread joined");
 }
 
 AL_API void AL_APIENTRY alEventControlSOFT(ALsizei count, const ALenum *types, ALboolean enable)
