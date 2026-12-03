@@ -71,6 +71,41 @@ LoadFromPaths(const char *name, char *triedLog, size_t triedSize)
 	return LoadModule(path, triedLog, triedSize);
 }
 
+#define PIGLET_MARKER PS4_DATA_DIR "/piglet_config_failed.txt"
+extern "C" const char *g_PS4_BUILD;
+static bool s_cfgUsed;
+
+static bool
+PigletMarkerSet(void)
+{
+	char line[512], build[512];
+	FILE *f = fopen(PIGLET_MARKER, "rb");
+	if(f == NULL)
+		return false;
+	build[0] = '\0';
+	if(fgets(line, sizeof(line), f) == NULL || fgets(build, sizeof(build), f) == NULL)
+		build[0] = '\0';
+	fclose(f);
+	build[strcspn(build, "\r\n")] = '\0';
+	return strcmp(build, g_PS4_BUILD) == 0;
+}
+
+static void
+PigletMarker(bool set)
+{
+	if(!set){
+		remove(PIGLET_MARKER);
+		return;
+	}
+	PS4_MakeDirs(PS4_DATA_DIR);
+	FILE *f = fopen(PIGLET_MARKER, "wb");
+	if(f){
+		fputs("Piglet didn't start with reVC's memory settings: this build uses Piglet's defaults now. Delete this file to try again.\n", f);
+		fprintf(f, "%s\n", g_PS4_BUILD);
+		fclose(f);
+	}
+}
+
 extern "C" int
 PS4GL_Init(int *width, int *height)
 {
@@ -97,9 +132,13 @@ PS4GL_Init(int *width, int *height)
 	cfg.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
 	cfg.processOrder = 1;
 	// ioQuake3-PS4's values (a 3D game on hardware: room for textures)
-	cfg.systemSharedMemorySize = 250ULL*1024*1024;
-	cfg.videoSharedMemorySize = 512ULL*1024*1024;
-	cfg.maxMappedFlexibleMemory = 170ULL*1024*1024;
+	// Piglet's defaults are far too small for the game (GL_OUT_OF_MEMORY from
+	// the loading screen on, the world's buffers missing). ioQuake3-PS4's
+	// 250 + 512 MB didn't fit in the 512 MB of direct memory left (EGL then
+	// had no display); this does, with room to spare, beside the 128 MB heap.
+	cfg.systemSharedMemorySize = 64ULL*1024*1024;
+	cfg.videoSharedMemorySize = 256ULL*1024*1024;
+	cfg.maxMappedFlexibleMemory = 128ULL*1024*1024;
 	cfg.drawCommandBufferSize = 1*1024*1024;
 	cfg.lcueResourceBufferSize = 1*1024*1024;
 	cfg.dbgPosCmd_0x40 = s_width;
@@ -107,14 +146,19 @@ PS4GL_Init(int *width, int *height)
 	cfg.dbgPosCmd_0x48 = 0;
 	cfg.dbgPosCmd_0x4C = 0;
 	cfg.unk_0x5C = 2;
-#if PS4_PIGLET_CONFIG
-	bool cfgOk = scePigletSetConfigurationVSH(&cfg);
-	PS4_Log("[gl] scePigletSetConfigurationVSH: %s", cfgOk ? "ok" : "FAILED (going on)");
-#else
-	// as sm64-port's PS4 branch (hardware): Piglet's own defaults
-	(void)cfg;
-	PS4_Log("[gl] scePigletSetConfigurationVSH: not called (Piglet's defaults)");
-#endif
+	// A marker of this build is written before, removed once EGL works: if
+	// Piglet doesn't start (or crashes) with this configuration, the next
+	// start uses Piglet's own defaults (sm64-port's way).
+	if(PS4_PIGLET_CONFIG && !PigletMarkerSet()){
+		PigletMarker(true);
+		s_cfgUsed = true;
+		bool cfgOk = scePigletSetConfigurationVSH(&cfg);
+		PS4_Log("[gl] scePigletSetConfigurationVSH (%u + %u MB, flexible %u MB): %s",
+			(unsigned)(cfg.systemSharedMemorySize>>20), (unsigned)(cfg.videoSharedMemorySize>>20),
+			(unsigned)(cfg.maxMappedFlexibleMemory>>20), cfgOk ? "ok" : "FAILED (going on)");
+	}else
+		PS4_Log("[gl] scePigletSetConfigurationVSH: not called (Piglet's defaults%s)",
+			PS4_PIGLET_CONFIG ? ": it failed at the last start, " PIGLET_MARKER : "");
 
 	{
 		size_t d, f;
@@ -190,6 +234,8 @@ PS4GL_Init(int *width, int *height)
 	if(width) *width = s_width;
 	if(height) *height = s_height;
 	s_initOk = true;
+	if(s_cfgUsed)
+		PigletMarker(false);
 	return 1;
 }
 
@@ -244,6 +290,12 @@ PS4GL_HaveShaderCompiler(void)
 const char *
 PS4GL_GetError(void)
 {
+	// with reVC's memory settings: the next start goes without them
+	static char withNote[1024];
+	if(s_cfgUsed && !s_initOk){
+		snprintf(withNote, sizeof(withNote), "%s\n\nStart reVC again: it then starts the graphics with Piglet's default settings.", s_glError);
+		return withNote;
+	}
 	return s_glError;
 }
 

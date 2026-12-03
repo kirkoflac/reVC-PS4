@@ -41,48 +41,24 @@ static AttribDesc im2dattribDesc[3] = {
 };
 
 #ifdef LIBRW_PS4
-// PS4 (Piglet): every glBufferData is a GPU allocation (~2 ms each on
-// hardware, and fast enough in a row to run out of memory: GL error 0x505).
-// The immediate-mode vertices and indices go into big buffers at an
-// advancing offset instead; new storage only when one is full.
-struct StreamBuffer
-{
-	GLenum target;
-	uint32 *buf;
-	uint32 size;
-	uint32 pos;
-};
-static uint32
-streamWrite(StreamBuffer *s, const void *data, uint32 bytes, uint32 align)
-{
-	glBindBuffer(s->target, *s->buf);
-	uint32 pos = (s->pos + align-1) / align * align;
-	if(bytes > s->size){
-		s->size = bytes*2;
-		glBufferData(s->target, s->size, nil, GL_STREAM_DRAW);
-		pos = 0;
-	}else if(pos + bytes > s->size){
-		glBufferData(s->target, s->size, nil, GL_STREAM_DRAW);
-		pos = 0;
-	}
-	glBufferSubData(s->target, pos, bytes, data);
-	s->pos = pos + bytes;
-	return pos;
-}
-// the attributes at <base> in the bound buffer
+// PS4 (Piglet), measured on hardware: a glBufferData is a GPU allocation
+// (~2 ms, and they ran it out of memory), a glBufferSubData into a buffer
+// still in use waits for the GPU (~3 ms). The immediate-mode vertices and
+// indices are passed from CPU memory instead (client-side arrays, GLES 2.0):
+// the driver copies them with the draw.
 static void
-setAttribPointersAt(AttribDesc *attribDescs, int32 numAttribs, uint32 base)
+setClientAttribPointers(AttribDesc *attribDescs, int32 numAttribs, const void *base)
 {
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	for(AttribDesc *a = attribDescs; a != &attribDescs[numAttribs]; a++){
 		glEnableVertexAttribArray(a->index);
 		glVertexAttribPointer(a->index, a->size, a->type, a->normalized,
-		                      a->stride, (void*)(uint64)(a->offset + base));
+		                      a->stride, (const uint8*)base + a->offset);
 	}
 }
-#define STREAM_VERTEX_BYTES (4*1024*1024)
-#define STREAM_INDEX_BYTES (1024*1024)
-static StreamBuffer im2DVStream = { GL_ARRAY_BUFFER, &im2DVbo, STREAM_VERTEX_BYTES, 0 };
-static StreamBuffer im2DIStream = { GL_ELEMENT_ARRAY_BUFFER, &im2DIbo, STREAM_INDEX_BYTES, 0 };
+// im3D keeps the vertices between Transform and the draws: a copy
+static uint8 *im3DVerts;
+static uint32 im3DVertsSize;
 #endif
 
 static int primTypeMap[] = {
@@ -110,21 +86,11 @@ openIm2D(void)
 
 	glGenBuffers(1, &im2DIbo);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im2DIbo);
-#ifdef LIBRW_PS4
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, im2DIStream.size, nil, GL_STREAM_DRAW);
-	im2DIStream.pos = 0;
-#else
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
-#endif
 
 	glGenBuffers(1, &im2DVbo);
 	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
-#ifdef LIBRW_PS4
-	glBufferData(GL_ARRAY_BUFFER, im2DVStream.size, nil, GL_STREAM_DRAW);
-	im2DVStream.pos = 0;
-#else
 	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im2DVertex), nil, GL_STREAM_DRAW);
-#endif
 
 #ifdef RW_GL_USE_VAOS
 	glGenVertexArrays(1, &im2DVao);
@@ -187,9 +153,7 @@ im2DRenderPrimitive(PrimitiveType primType, void *vertices, int32 numVertices)
 	glBindVertexArray(im2DVao);
 #endif
 
-#ifdef LIBRW_PS4
-	uint32 vbase = streamWrite(&im2DVStream, vertices, numVertices*sizeof(Im2DVertex), 16);
-#else
+#ifndef LIBRW_PS4
 	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
 	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im2DVertex), nil, GL_STREAM_DRAW);
 	glBufferSubData(GL_ARRAY_BUFFER, 0, numVertices*sizeof(Im2DVertex), vertices);
@@ -200,7 +164,7 @@ im2DRenderPrimitive(PrimitiveType primType, void *vertices, int32 numVertices)
 	else
 		im2dShader->use();
 #ifdef LIBRW_PS4
-	setAttribPointersAt(im2dattribDesc, 3, vbase);
+	setClientAttribPointers(im2dattribDesc, 3, vertices);
 #elif !defined(RW_GL_USE_VAOS)
 	setAttribPointers(im2dattribDesc, 3);
 #endif
@@ -223,10 +187,7 @@ im2DRenderIndexedPrimitive(PrimitiveType primType,
 	glBindVertexArray(im2DVao);
 #endif
 
-#ifdef LIBRW_PS4
-	uint32 ibase = streamWrite(&im2DIStream, indices, numIndices*2, 4);
-	uint32 vbase = streamWrite(&im2DVStream, vertices, numVertices*sizeof(Im2DVertex), 16);
-#else
+#ifndef LIBRW_PS4
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im2DIbo);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
 	glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, numIndices*2, indices);
@@ -241,7 +202,7 @@ im2DRenderIndexedPrimitive(PrimitiveType primType,
 	else
 		im2dShader->use();
 #ifdef LIBRW_PS4
-	setAttribPointersAt(im2dattribDesc, 3, vbase);
+	setClientAttribPointers(im2dattribDesc, 3, vertices);
 #elif !defined(RW_GL_USE_VAOS)
 	setAttribPointers(im2dattribDesc, 3);
 #endif
@@ -250,8 +211,9 @@ im2DRenderIndexedPrimitive(PrimitiveType primType,
 
 	flushCache();
 #ifdef LIBRW_PS4
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 	glDrawElements(primTypeMap[primType], numIndices,
-	               GL_UNSIGNED_SHORT, (void*)(uint64)ibase);
+	               GL_UNSIGNED_SHORT, indices);
 #else
 	glDrawElements(primTypeMap[primType], numIndices,
 	               GL_UNSIGNED_SHORT, nil);
@@ -280,10 +242,7 @@ static uint32 im3DVbo, im3DIbo;
 #ifdef RW_GL_USE_VAOS
 static uint32 im3DVao;
 #endif
-#ifdef LIBRW_PS4
-static StreamBuffer im3DVStream = { GL_ARRAY_BUFFER, &im3DVbo, STREAM_VERTEX_BYTES, 0 };
-static StreamBuffer im3DIStream = { GL_ELEMENT_ARRAY_BUFFER, &im3DIbo, STREAM_INDEX_BYTES, 0 };
-#endif
+
 static int32 num3DVertices;	// not actually needed here
 
 void
@@ -298,21 +257,11 @@ openIm3D(void)
 
 	glGenBuffers(1, &im3DIbo);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
-#ifdef LIBRW_PS4
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, im3DIStream.size, nil, GL_STREAM_DRAW);
-	im3DIStream.pos = 0;
-#else
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
-#endif
 
 	glGenBuffers(1, &im3DVbo);
 	glBindBuffer(GL_ARRAY_BUFFER, im3DVbo);
-#ifdef LIBRW_PS4
-	glBufferData(GL_ARRAY_BUFFER, im3DVStream.size, nil, GL_STREAM_DRAW);
-	im3DVStream.pos = 0;
-#else
 	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im3DVertex), nil, GL_STREAM_DRAW);
-#endif
 
 #ifdef RW_GL_USE_VAOS
 	glGenVertexArrays(1, &im3DVao);
@@ -361,8 +310,14 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 #endif
 
 #ifdef LIBRW_PS4
-	uint32 vbase = streamWrite(&im3DVStream, vertices, numVertices*sizeof(Im3DVertex), 16);
-	setAttribPointersAt(im3dattribDesc, 4, vbase);
+	uint32 bytes = numVertices*sizeof(Im3DVertex);
+	if(bytes > im3DVertsSize){
+		rwFree(im3DVerts);
+		im3DVertsSize = bytes < 64*1024 ? 64*1024 : bytes*2;
+		im3DVerts = (uint8*)rwMalloc(im3DVertsSize, MEMDUR_EVENT | ID_DRIVER);
+	}
+	memcpy(im3DVerts, vertices, bytes);
+	setClientAttribPointers(im3dattribDesc, 4, im3DVerts);
 #else
 	glBindBuffer(GL_ARRAY_BUFFER, im3DVbo);
 	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im3DVertex), nil, GL_STREAM_DRAW);
@@ -387,10 +342,10 @@ void
 im3DRenderIndexedPrimitive(PrimitiveType primType, void *indices, int32 numIndices)
 {
 #ifdef LIBRW_PS4
-	uint32 ibase = streamWrite(&im3DIStream, indices, numIndices*2, 4);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 	flushCache();
 	glDrawElements(primTypeMap[primType], numIndices,
-	               GL_UNSIGNED_SHORT, (void*)(uint64)ibase);
+	               GL_UNSIGNED_SHORT, indices);
 #else
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);

@@ -72,10 +72,12 @@ include $(CURDIR)/openal.mk
 #---------------------------------------------------------------------------------
 TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
   -isysroot $(TC) -isystem $(TC)/include
-# PIGLET_CONFIG=1: call scePigletSetConfigurationVSH (ioQuake3-PS4, the
-# toolchain sample). On hardware that call left eglGetDisplay without a
-# display; without it (sm64-port's PS4 branch) Piglet started (EGL 1.4).
-PIGLET_CONFIG ?= 0
+# PIGLET_CONFIG=1: call scePigletSetConfigurationVSH with sizes that fit
+# beside the heap (src/skel/ps4/ps4_gl.cpp). ioQuake3-PS4's bigger sizes left
+# eglGetDisplay without a display on hardware; Piglet's defaults (no call,
+# sm64-port's way) run out of memory in the game. If Piglet fails with them,
+# the next start goes without the call (a marker file).
+PIGLET_CONFIG ?= 1
 # AUDIO_SELFTEST=1: an OpenAL test at start-up, before the graphics (src/skel/ps4/ps4_audiotest.cpp)
 AUDIO_SELFTEST ?= 0
 COMMON_FLAGS := $(TARGET_FLAGS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -DPS4_AUDIO_SELFTEST=$(AUDIO_SELFTEST) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \

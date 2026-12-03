@@ -1306,13 +1306,21 @@ setFrameBuffer(Camera *cam)
 			if(natfb->fbo){
 				attachZbuffer(natzb->texid);
 #ifdef LIBRW_PS4
-				// GLES 2.0: colour and depth must be the same size
+				// Piglet refuses small render targets with a depth buffer
+				// (GL_FRAMEBUFFER_UNSUPPORTED for the 32x32 and 64x64
+				// shadow textures; ioQuake3-PS4 saw it too): they go without
+				// depth then (the shadows are flat silhouettes)
 				static int logged;
 				GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-				if(st != GL_FRAMEBUFFER_COMPLETE && logged < 8){
-					logged++;
-					printf("[gl] render target %dx%d with depth %dx%d: incomplete (0x%x)\n",
-						fbuf->width, fbuf->height, zbuf->width, zbuf->height, st);
+				if(st != GL_FRAMEBUFFER_COMPLETE){
+					detachZbuffer();
+					GLenum st2 = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+					if(logged < 8){
+						logged++;
+						printf("[gl] render target %dx%d with depth %dx%d: 0x%x, without depth: %s (0x%x)\n",
+							fbuf->width, fbuf->height, zbuf->width, zbuf->height, st,
+							st2 == GL_FRAMEBUFFER_COMPLETE ? "ok" : "incomplete", st2);
+					}
 				}
 #endif
 			}
