@@ -86,6 +86,12 @@ PS4_Printf(const char *fmt, ...)
 	return n;
 }
 
+extern "C" int
+PS4_LogFd(void)
+{
+	return s_logFile ? fileno(s_logFile) : -1;
+}
+
 extern "C" void
 PS4_LogFlush(void)
 {

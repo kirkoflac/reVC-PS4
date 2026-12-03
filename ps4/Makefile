@@ -80,13 +80,14 @@ TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
 PIGLET_CONFIG ?= 1
 # AUDIO_SELFTEST=1: an OpenAL test at start-up, before the graphics (src/skel/ps4/ps4_audiotest.cpp)
 AUDIO_SELFTEST ?= 0
-COMMON_FLAGS := $(TARGET_FLAGS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -DPS4_AUDIO_SELFTEST=$(AUDIO_SELFTEST) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
+COMMON_FLAGS := $(TARGET_FLAGS) $(EXTRA_DEFS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -DPS4_AUDIO_SELFTEST=$(AUDIO_SELFTEST) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
   -D__PS4__ -D__ORBIS__ -DLIBRW -DRW_GL3 -DLIBRW_PS4 -DAUDIO_OAL -DAL_LIBTYPE_STATIC \
   -DUSE_OUR_VERSIONING -Wno-everything
 ifeq ($(DEBUG),1)
   COMMON_FLAGS += -O0 -g -DDEBUG -DPS4_DEBUG
 else
-  COMMON_FLAGS += -O2 -DNDEBUG
+  # frame pointers: the crash handler's call stack (src/skel/ps4/ps4_crash.cpp)
+  COMMON_FLAGS += -O2 -DNDEBUG -fno-omit-frame-pointer
 endif
 CXX_STD      := -std=gnu++14 -isystem $(TC)/include/c++/v1 -fexceptions -fcxx-exceptions
 

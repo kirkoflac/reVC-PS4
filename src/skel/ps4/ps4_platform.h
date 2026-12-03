@@ -31,6 +31,9 @@ void PS4_MemStats(size_t *total, size_t *used);
 void PS4_LogOpen(const char *dir);
 void PS4_Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void PS4_LogFlush(void);
+int PS4_LogFd(void);	// the log's file descriptor (-1: none), for the crash handler
+void PS4_InstallCrashHandler(void);	// ps4_crash.cpp
+void PS4_CrashHandlerThisThread(void);
 
 // ps4_fs.cpp
 #define PS4_MAX_ROOTS 10

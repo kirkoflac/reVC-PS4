@@ -1738,8 +1738,10 @@ FrontendIdle(void)
 	CSprite2d::SetRecipNearClip(); // this should be on InitialiseRenderWare according to PS2 asm. seems like a bug fix
 	CSprite2d::InitPerFrame();
 	CFont::InitPerFrame();
+	PHASE_BEGIN(PROCESS);
 	CPad::UpdatePads();
 	FrontEndMenuManager.Process();
+	PHASE_END(PROCESS);
 
 	if(RsGlobal.quit)
 		return;
@@ -1751,6 +1753,7 @@ FrontendIdle(void)
 		return;
 
 	DefinedState(); // seems redundant, but breaks resolution change.
+	PHASE_BEGIN(MENUS);
 	RenderMenus();
 #ifdef XBOX_MESSAGE_SCREEN
 	FrontEndMenuManager.DrawOverlays();
@@ -1758,7 +1761,10 @@ FrontendIdle(void)
 	DoFade();
 	Render2dStuffAfterFade();
 	CFont::DrawFonts();
+	PHASE_END(MENUS);
+	PHASE_BEGIN(END);
 	DoRWStuffEndOfFrame();
+	PHASE_END(END);
 }
 
 void

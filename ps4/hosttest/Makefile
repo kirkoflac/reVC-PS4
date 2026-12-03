@@ -33,7 +33,7 @@ GAME_SRCS := $(filter-out \
   $(SRC)/extras/custompipes_d3d9.cpp, $(GAME_SRCS))
 # the PS4 layer without the Piglet driver, the heap and the libc gaps
 PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
-HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_gl.cpp
+HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_gl.cpp $(CURDIR)/host_save.cpp
 PS4_C_SRCS := $(SRC)/skel/ps4/ps4_plmpeg.c
 GAME_INCS := $(foreach d,$(GAME_DIRS),-I$(SRC)/$(d)) -I$(SRC)/skel/ps4 -I$(SRC)/audio/eax -I$(SRC)/extras/shaders
 

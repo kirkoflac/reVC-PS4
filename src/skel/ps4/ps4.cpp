@@ -667,6 +667,8 @@ static void*
 GameThread(void *onMain)
 {
 	bool gl = s_glStarted;
+	if(!onMain)
+		PS4_CrashHandlerThisThread();
 	if(gl && !onMain && !PS4GL_MakeCurrent()){
 		// the game runs on the main thread instead (main() sees this)
 		s_threadNoContext = true;
@@ -747,6 +749,10 @@ main(int argc, char *argv[])
 
 	PS4_LogOpen(PS4_DATA_DIR);
 	PS4_Log("reVC for PS4 (build %s)", g_PS4_BUILD);
+	PS4_InstallCrashHandler();
+#ifdef PS4_CRASHTEST
+	{ volatile int *p = (volatile int*)16; *p = 1; }
+#endif
 	PS4_Log("[mem] heap: %s, %zu MB of %s memory, %s (error 0x%08x)", memErr == 0 ? "ok" : "FAILED",
 		PS4_MemSize()>>20, PS4_MemIsDirect() ? "direct" : "flexible",
 		PS4_MemIsFallback() ? "dlmalloc" : "SceLibcInternal mspace",

@@ -16,6 +16,7 @@
 #include <GLES2/gl2.h>
 
 #include "ps4_platform.h"
+void HostSaveTest(void);	// host_save.cpp
 extern "C" uint64_t sceKernelGetProcessTime(void);
 
 static SDL_Window *s_window;
@@ -151,6 +152,13 @@ PS4GL_SwapBuffers(void)
 		PS4_Log("[host] %.1f s, %ld frames, GL error 0x%x: done", now, s_frame, glGetError());
 		PS4_LogFlush();
 		_exit(0);
+	}
+	// HOST_SAVEAT=seconds: the game saved to slot 1 then (as the save menu)
+	static bool saved;
+	const char *saveAt = getenv("HOST_SAVEAT");
+	if(saveAt && !saved && now >= atof(saveAt)){
+		saved = true;
+		HostSaveTest();
 	}
 	SDL_Event e;
 	while(SDL_PollEvent(&e)) {}
