@@ -1,6 +1,13 @@
 
 #include "config.h"
 
+#ifdef __ORBIS__
+extern "C" void PS4_Log(const char *fmt, ...);
+#define PS4STEP(...) PS4_Log(__VA_ARGS__)
+#else
+#define PS4STEP(...) ((void)0)
+#endif
+
 #include "context.h"
 
 #include <algorithm>
@@ -209,7 +216,9 @@ void ALCcontext::init()
 
 
     mAsyncEvents = RingBuffer::Create(511, sizeof(AsyncEvent), false);
+    PS4STEP("[oal] context: event thread");
     StartEventThrd(this);
+    PS4STEP("[oal] context: voices");
 
 
     allocVoices(256);

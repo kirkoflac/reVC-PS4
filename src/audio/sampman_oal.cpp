@@ -873,7 +873,17 @@ cSampleManager::Initialise(void)
 			nChannelVolume[i] = 0;
 	}
 
-	add_providers();
+	// the crash marker is set before the first OpenAL call: add_providers()
+	// already opens the device (on the PS4 the last log of a crashed start
+	// was there)
+	const bool skipAudio = AudioMarkerSet();
+	if ( !skipAudio )
+	{
+		AudioMarker(true);
+		AUDLOG("[audio] listing the devices");
+		add_providers();
+		AUDLOG("[audio] %u device(s)", (unsigned)GetNum3DProvidersAvailable());
+	}
 
 	{
 		int index = 0;
@@ -885,7 +895,7 @@ cSampleManager::Initialise(void)
 						0,
 						};
 		
-		if ( AudioMarkerSet() )
+		if ( skipAudio )
 		{
 			AUDLOG("[audio] the last start crashed while starting the audio (%s): going on without sound",
 				AUDIO_CRASH_MARKER);
@@ -894,7 +904,6 @@ cSampleManager::Initialise(void)
 		}
 		else
 		{
-			AudioMarker(true);
 			AUDLOG("[audio] alcOpenDevice(%s)", providers[index].id ? providers[index].id : "default");
 			ALDevice  = alcOpenDevice(providers[index].id);
 		}

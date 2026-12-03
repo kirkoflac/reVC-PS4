@@ -76,7 +76,9 @@ TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
 # toolchain sample). On hardware that call left eglGetDisplay without a
 # display; without it (sm64-port's PS4 branch) Piglet started (EGL 1.4).
 PIGLET_CONFIG ?= 0
-COMMON_FLAGS := $(TARGET_FLAGS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
+# AUDIO_SELFTEST=1: an OpenAL test at start-up, before the graphics (src/skel/ps4/ps4_audiotest.cpp)
+AUDIO_SELFTEST ?= 0
+COMMON_FLAGS := $(TARGET_FLAGS) -DPS4_PIGLET_CONFIG=$(PIGLET_CONFIG) -DPS4_AUDIO_SELFTEST=$(AUDIO_SELFTEST) -MMD -MP -fno-strict-aliasing -fsigned-char -fno-common \
   -D__PS4__ -D__ORBIS__ -DLIBRW -DRW_GL3 -DLIBRW_PS4 -DAUDIO_OAL -DAL_LIBTYPE_STATIC \
   -DUSE_OUR_VERSIONING -Wno-everything
 ifeq ($(DEBUG),1)

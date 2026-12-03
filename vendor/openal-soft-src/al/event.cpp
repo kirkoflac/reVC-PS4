@@ -1,6 +1,13 @@
 
 #include "config.h"
 
+#ifdef __ORBIS__
+extern "C" void PS4_Log(const char *fmt, ...);
+#define PS4STEP(...) PS4_Log(__VA_ARGS__)
+#else
+#define PS4STEP(...) ((void)0)
+#endif
+
 #include "event.h"
 
 #include <algorithm>
@@ -33,6 +40,7 @@
 
 static int EventThread(ALCcontext *context)
 {
+    PS4STEP("[oal] event thread running");
     RingBuffer *ring{context->mAsyncEvents.get()};
     bool quitnow{false};
     while(!quitnow)

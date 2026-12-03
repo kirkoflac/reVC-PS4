@@ -51,23 +51,25 @@ int32_t OpenPort()
     if(ret < 0 && ret != kAlreadyInit)
         WARN("sceAudioOutInit failed: 0x%08x\n", static_cast<uint32_t>(ret));
 
-    /* The logged-in user first (it's what the port needs on some firmwares),
-     * then the "everybody" id 0xFF that other homebrew uses. */
-    /* (the user service is initialised by the game at start-up) */
-    int32_t user{-1};
-    if(sceUserServiceGetInitialUser(&user) == 0 && user >= 0)
-    {
-        int32_t handle{sceAudioOutOpen(user, kPortMain, 0, kGranularity, kFrequency,
-            kParamFloatStereo)};
-        PS4_Log("[audio] sceAudioOutOpen(user %d): 0x%08x", user, static_cast<uint32_t>(handle));
-        if(handle >= 0) return handle;
-        WARN("sceAudioOutOpen(user %d) failed: 0x%08x\n", user, static_cast<uint32_t>(handle));
-    }
+    /* The "everybody" id 0xFF first, as ioQuake3-PS4 and sm64-port's PS4
+     * branch (on hardware the logged-in user's id gave 0x809b0001), then the
+     * logged-in user. (the user service is initialised by the game at
+     * start-up) */
     int32_t handle{sceAudioOutOpen(0xFF, kPortMain, 0, kGranularity, kFrequency,
         kParamFloatStereo)};
     PS4_Log("[audio] sceAudioOutOpen(0xFF): 0x%08x", static_cast<uint32_t>(handle));
-    if(handle < 0)
-        ERR("sceAudioOutOpen(0xFF) failed: 0x%08x\n", static_cast<uint32_t>(handle));
+    if(handle >= 0) return handle;
+    WARN("sceAudioOutOpen(0xFF) failed: 0x%08x\n", static_cast<uint32_t>(handle));
+
+    int32_t user{-1};
+    if(sceUserServiceGetInitialUser(&user) == 0 && user >= 0)
+    {
+        handle = sceAudioOutOpen(user, kPortMain, 0, kGranularity, kFrequency,
+            kParamFloatStereo);
+        PS4_Log("[audio] sceAudioOutOpen(user %d): 0x%08x", user, static_cast<uint32_t>(handle));
+        if(handle < 0)
+            ERR("sceAudioOutOpen(user %d) failed: 0x%08x\n", user, static_cast<uint32_t>(handle));
+    }
     return handle;
 }
 
@@ -96,7 +98,10 @@ PS4Backend::~PS4Backend()
 {
     stop();
     if(mHandle >= 0)
-        sceAudioOutClose(mHandle);
+    {
+        int32_t ret{sceAudioOutClose(mHandle)};
+        PS4_Log("[audio] sceAudioOutClose: 0x%08x", static_cast<uint32_t>(ret));
+    }
     mHandle = -1;
 }
 
@@ -105,14 +110,22 @@ void *PS4Backend::mixerProc(void *arg)
     auto *self = static_cast<PS4Backend*>(arg);
     DeviceBase *device{self->mDevice};
 
+    PS4_Log("[audio] mixer thread running (handle 0x%08x, buffer %p)",
+        static_cast<uint32_t>(self->mHandle), static_cast<void*>(self->mBuffer));
+    unsigned rounds{0};
     while(!self->mKillNow.load(std::memory_order_acquire))
     {
+        const bool logIt{rounds < 2};
+        if(logIt) PS4_Log("[audio] mixer: render %u", rounds);
         if(device->Connected.load(std::memory_order_acquire))
             device->renderSamples(self->mBuffer, kGranularity, 2);
         else
             std::memset(self->mBuffer, 0, sizeof(self->mBuffer));
+        if(logIt) PS4_Log("[audio] mixer: output %u", rounds);
         /* blocks until the previous buffer has been taken */
         int32_t ret{sceAudioOutOutput(self->mHandle, self->mBuffer)};
+        if(logIt) PS4_Log("[audio] mixer: output %u: 0x%08x", rounds, static_cast<uint32_t>(ret));
+        ++rounds;
         if(ret < 0)
         {
             device->handleDisconnect("sceAudioOutOutput failed: 0x%08x",
@@ -122,6 +135,7 @@ void *PS4Backend::mixerProc(void *arg)
     }
     /* let the last buffer play out before the port can be closed */
     sceAudioOutOutput(self->mHandle, nullptr);
+    PS4_Log("[audio] mixer thread stopped after %u buffers", rounds);
     return nullptr;
 }
 

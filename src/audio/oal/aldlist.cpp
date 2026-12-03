@@ -24,6 +24,13 @@
 
 #include "aldlist.h"
 
+#ifdef __ORBIS__
+extern "C" void PS4_Log(const char *fmt, ...);
+#define DLSTEP(...) PS4_Log(__VA_ARGS__)
+#else
+#define DLSTEP(...) ((void)0)
+#endif
+
 #ifdef AUDIO_OAL
 /* 
  * Init call
@@ -50,9 +57,12 @@ ALDeviceList::ALDeviceList()
 			if (strcmp(defaultDeviceName, devices) == 0) {
 				defaultDeviceIndex = index;
 			}
+			DLSTEP("[audio] list: open \"%s\"", devices);
 			ALCdevice *device = alcOpenDevice(devices);
+			DLSTEP("[audio] list: device %p", (void*)device);
 			if (device) {
 				ALCcontext *context = alcCreateContext(device, NULL);
+				DLSTEP("[audio] list: context %p", (void*)context);
 				if (context) {
 					alcMakeContextCurrent(context);
 					// if new actual device name isn't already in the list, then add it...
@@ -92,12 +102,16 @@ ALDeviceList::ALDeviceList()
 							ALDeviceInfo.Extensions |= ADEXT_EAX_RAM;
 
 						// Get Source Count
+						DLSTEP("[audio] list: counting sources");
 						ALDeviceInfo.uiSourceCount = GetMaxNumSources();
+						DLSTEP("[audio] list: %u sources", ALDeviceInfo.uiSourceCount);
 					}
 					alcMakeContextCurrent(NULL);
 					alcDestroyContext(context);
+					DLSTEP("[audio] list: context destroyed");
 				}
 				alcCloseDevice(device);
+				DLSTEP("[audio] list: device closed");
 			}
 			devices += strlen(devices) + 1;
 			index += 1;

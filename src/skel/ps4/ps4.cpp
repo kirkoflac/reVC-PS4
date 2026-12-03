@@ -756,6 +756,17 @@ main(int argc, char *argv[])
 		PS4_MemFree(&d, &f);
 		PS4_Log("[mem] free for the system: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
 	}
+	{
+		// aligned allocation (OpenAL's al_malloc is posix_memalign) on the heap
+		static const size_t aligns[] = { 16, 64, 4096 };
+		for(size_t a : aligns){
+			void *p = NULL;
+			int r = posix_memalign(&p, a, 1000);
+			PS4_Log("[mem] posix_memalign(%zu): %d %p%s", a, r, p,
+				p && ((uintptr_t)p & (a-1)) ? " MISALIGNED" : "");
+			if(r == 0 && p) free(p);
+		}
+	}
 	// OpenAL's warnings too (stderr, in the log)
 	setenv("ALSOFT_LOGLEVEL", "2", 0);
 	LogParamSfo();
@@ -815,6 +826,9 @@ main(int argc, char *argv[])
 		}
 		PS4_Log("[main] main thread stack: %zu KB", sz >> 10);
 	}
+#if PS4_AUDIO_SELFTEST
+	PS4_AudioSelfTest();
+#endif
 	s_glStarted = PS4GL_Init(NULL, NULL) != 0;
 	if(s_glStarted)
 		PS4GL_ReleaseCurrent();

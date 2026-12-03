@@ -22,6 +22,13 @@
 
 #include "version.h"
 
+#ifdef __ORBIS__
+extern "C" void PS4_Log(const char *fmt, ...);
+#define PS4STEP(...) PS4_Log(__VA_ARGS__)
+#else
+#define PS4STEP(...) ((void)0)
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -3319,7 +3326,9 @@ START_API_FUNC
 
     dev->LastError.store(ALC_NO_ERROR);
 
+    PS4STEP("[oal] alcCreateContext: device parameters");
     ALCenum err{UpdateDeviceParams(dev.get(), attrList)};
+    PS4STEP("[oal] alcCreateContext: device parameters 0x%x", err);
     if(err != ALC_NO_ERROR)
     {
         alcSetError(dev.get(), err);
@@ -3327,7 +3336,9 @@ START_API_FUNC
     }
 
     ContextRef context{new ALCcontext{dev}};
+    PS4STEP("[oal] alcCreateContext: context init");
     context->init();
+    PS4STEP("[oal] alcCreateContext: context init done");
 
     if(auto volopt = dev->configValue<float>(nullptr, "volume-adjust"))
     {
@@ -3389,6 +3400,7 @@ START_API_FUNC
     }
 
     TRACE("Created context %p\n", voidp{context.get()});
+    PS4STEP("[oal] alcCreateContext: done");
     return context.release();
 }
 END_API_FUNC
