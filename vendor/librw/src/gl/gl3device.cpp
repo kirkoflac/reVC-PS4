@@ -1872,6 +1872,12 @@ startPS4(void)
 
 	if(!createMainFbo())
 		return 0;
+	{
+		// what a missing vertex attribute reads (GL: 0,0,0,1)
+		GLfloat v[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+		glGetVertexAttribfv(ATTRIB_COLOR, GL_CURRENT_VERTEX_ATTRIB, v);
+		printf("[gl] default vertex colour %.2f %.2f %.2f %.2f\n", v[0], v[1], v[2], v[3]);
+	}
 
 	static int dummyWindow;
 	glGlobals.window = (GLFWwindow*)&dummyWindow;

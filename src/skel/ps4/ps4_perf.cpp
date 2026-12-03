@@ -50,6 +50,7 @@ static uint64_t s_glBytes;	// glBufferData / BufferSubData sizes
 static uint64_t s_periodStart;
 static uint32_t s_frames;
 static uint64_t s_worstFrame, s_lastFrame;
+static uint64_t s_prevPhase[PS4_NUM_PHASES], s_prevSwap;	// at the last frame's end
 
 extern "C" void
 PS4_PhaseBegin(int phase)
@@ -88,6 +89,29 @@ PS4_PerfFrame(void)
 	}
 	if(now - s_lastFrame > s_worstFrame)
 		s_worstFrame = now - s_lastFrame;
+	{
+		// a slow frame (the first 10): where its time went. If its parts
+		// don't add up, the time was outside the game's frame (or the clock)
+		static int slowLogged;
+		double frameMs = (now - s_lastFrame) / TicksPerMs();
+		if(frameMs > 200.0 && slowLogged < 10 && s_frames > 0){
+			slowLogged++;
+			char line[512];
+			int n = snprintf(line, sizeof(line), "[perf] slow frame %.0f ms:", frameMs);
+			double sum = 0.0;
+			for(int i = 0; i < PS4_NUM_PHASES; i++){
+				double p = (s_phaseTicks[i] - s_prevPhase[i]) / TicksPerMs();
+				sum += p;
+				if(p >= 1.0)
+					n += snprintf(line+n, sizeof(line)-n, " %s %.0f", s_phaseNames[i], p);
+			}
+			double swap = (s_glTicks[PS4_GL_SWAP] - s_prevSwap) / TicksPerMs();
+			snprintf(line+n, sizeof(line)-n, " swap %.0f | unaccounted %.0f", swap, frameMs - sum - swap);
+			PS4_Log("%s", line);
+		}
+		memcpy(s_prevPhase, s_phaseTicks, sizeof(s_prevPhase));
+		s_prevSwap = s_glTicks[PS4_GL_SWAP];
+	}
 	s_lastFrame = now;
 	s_frames++;
 	double ms = (now - s_periodStart) / TicksPerMs();
@@ -129,6 +153,8 @@ PS4_PerfFrame(void)
 
 	memset(s_phaseTicks, 0, sizeof(s_phaseTicks));
 	memset(s_glTicks, 0, sizeof(s_glTicks));
+	memset(s_prevPhase, 0, sizeof(s_prevPhase));
+	s_prevSwap = 0;
 	memset(s_glCalls, 0, sizeof(s_glCalls));
 	s_glBytes = 0;
 	s_frames = 0;

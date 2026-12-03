@@ -75,11 +75,28 @@ void
 setAttribPointers(AttribDesc *attribDescs, int32 numAttribs)
 {
 	AttribDesc *a;
+#ifdef LIBRW_PS4
+	uint32 given = 0;
+#endif
 	for(a = attribDescs; a != &attribDescs[numAttribs]; a++){
 		glEnableVertexAttribArray(a->index);
 		glVertexAttribPointer(a->index, a->size, a->type, a->normalized,
 		                      a->stride, (void*)(uint64)a->offset);
+#ifdef LIBRW_PS4
+		given |= 1u << a->index;
+#endif
 	}
+#ifdef LIBRW_PS4
+	// An attribute a model doesn't have (cars have no vertex colours) reads
+	// the current value, (0,0,0,1) by GL's rules; set it rather than trust
+	// Piglet with it (with alpha 0 the cars' env-mapped paint, drawn with
+	// blending, was see-through)
+	static const uint32 defaults[] = { ATTRIB_NORMAL, ATTRIB_COLOR, ATTRIB_WEIGHTS,
+		ATTRIB_INDICES, ATTRIB_TEXCOORDS0 };
+	for(uint32 i = 0; i < sizeof(defaults)/sizeof(defaults[0]); i++)
+		if((given & (1u << defaults[i])) == 0)
+			glVertexAttrib4f(defaults[i], 0.0f, 0.0f, 0.0f, 1.0f);
+#endif
 }
 
 void
