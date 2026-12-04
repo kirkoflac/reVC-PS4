@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "common.h"
+#include "Renderer.h"
 #include "Streaming.h"
 #include "ps4_platform.h"
 
@@ -136,6 +137,7 @@ PS4_PerfFrame(void)
 	if(s_gpuFrames)
 		n += snprintf(line+n, sizeof(line)-n, " | GPU %.1f ms a frame (worst %.0f)",
 			s_gpuMs / s_gpuFrames, s_gpuWorst);
+	n += snprintf(line+n, sizeof(line)-n, " | draw distance %.3f", CRenderer::ms_lodDistScale);
 	n += snprintf(line+n, sizeof(line)-n, " | per frame ms:");
 	for(int i = 0; i < PS4_NUM_PHASES; i++)
 		if(s_phaseTicks[i])

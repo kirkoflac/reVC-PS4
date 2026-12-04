@@ -1,0 +1,526 @@
+diff --git a/src/engine.cpp b/src/engine.cpp
+index cfe699d..621d1c6 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -285,7 +285,15 @@ Engine::open(EngineOpenParams *p)
+ 	engine->device = null::renderdevice;
+ #endif
+ 
++#ifdef REVC_PS4_VULKAN
++	if(!engine->device.system(DEVICEOPEN, (void*)p, 0)){
++		rwFree(engine);
++		engine = nil;
++		return 0;
++	}
++#else
+ 	engine->device.system(DEVICEOPEN, (void*)p, 0);
++#endif
+ 
+ 	engine->dummyDefaultPipeline = ObjPipeline::create();
+ 	for(uint i = 0; i < NUM_PLATFORMS; i++){
+@@ -319,7 +327,12 @@ Engine::start(void)
+ 		return 0;
+ 	}
+ 
++#ifdef REVC_PS4_VULKAN
++	if(!engine->device.system(DEVICEINIT, nil, 0))
++		return 0;
++#else
+ 	engine->device.system(DEVICEINIT, nil, 0);
++#endif
+ 
+ 	Engine::s_plglist.construct(engine);
+ 	for(uint i = 0; i < NUM_PLATFORMS; i++)
+diff --git a/src/vulkan/rwvulkan.h b/src/vulkan/rwvulkan.h
+index 8396c4a..2ce939c 100644
+--- a/src/vulkan/rwvulkan.h
++++ b/src/vulkan/rwvulkan.h
+@@ -1,6 +1,10 @@
+ #ifdef RW_VULKAN
++#ifdef REVC_PS4_VULKAN
++#include "ps4_vk_services.h"
++#else
+ #include <SDL3/SDL.h>
+ #include <SDL3/SDL_vulkan.h>
++#endif
+ #include <vulkan/vulkan.h>
+ #endif
+ 
+diff --git a/src/vulkan/vulkandevice.cpp b/src/vulkan/vulkandevice.cpp
+index 244dbcd..47045ed 100644
+--- a/src/vulkan/vulkandevice.cpp
++++ b/src/vulkan/vulkandevice.cpp
+@@ -21,6 +21,11 @@
+ 
+ #include "rwvulkan.h"
+ 
++#ifdef REVC_PS4_VULKAN
++#include "ps4_vk_backend.h"
++using namespace ps4::vulkan;
++#endif
++
+ #define PLUGIN_ID ID_DRIVER
+ 
+ namespace rw {
+@@ -42,6 +47,12 @@ namespace vulkan {
+ 
+ #include "vulkanshaders.inc"
+ 
++#ifdef REVC_PS4_VULKAN
++static constexpr VkImageLayout PresentImageLayout = VK_IMAGE_LAYOUT_GENERAL;
++#else
++static constexpr VkImageLayout PresentImageLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++#endif
++
+ static rw::Texture*
+ findTextureForRaster(rw::Raster *raster)
+ {
+@@ -316,7 +327,11 @@ enum BlendPipelineMode
+ 
+ enum {
+ 	MAX_PRIM_PIPELINES = 7,
++#ifdef REVC_PS4_VULKAN
++	MAX_FRAMES_IN_FLIGHT = 2,
++#else
+ 	MAX_FRAMES_IN_FLIGHT = 3,
++#endif
+ 	MAX_PENDING_TEXTURE_UPLOADS = 4096
+ };
+ 
+@@ -1405,7 +1420,7 @@ transitionImageLayout(VkCommandBuffer commandBuffer, VkImage image, VkImageLayou
+ 		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+ 		srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+ 		dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+-	}else if((oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ||
++	}else if((oldLayout == PresentImageLayout ||
+ 	          oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) &&
+ 	         newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL){
+ 		barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+@@ -3843,6 +3858,21 @@ setRayTracingEnabled(bool32 enabled)
+ #endif
+ }
+ 
++#ifdef REVC_PS4_VULKAN
++static void
++makeVideoModeList(int)
++{
++ rwFree(vkGlobals.modes);
++ vkGlobals.modes = rwNewT(DisplayMode, 1, ID_DRIVER | MEMDUR_EVENT);
++ vkGlobals.modes[0] = {};
++ vkGlobals.modes[0].mode.w = 1920;
++ vkGlobals.modes[0].mode.h = 1080;
++ vkGlobals.modes[0].mode.refresh_rate = 60;
++ vkGlobals.modes[0].depth = 32;
++ vkGlobals.numModes = 1;
++ vkGlobals.currentMode = 0;
++}
++#else
+ static void
+ addVideoMode(const SDL_DisplayMode *mode)
+ {
+@@ -3896,6 +3926,7 @@ makeVideoModeList(int displayIndex)
+ 	vkGlobals.currentMode = 0;
+ }
+ 
++#endif
+ static int
+ openSDL3(EngineOpenParams *openparams)
+ {
+@@ -3913,6 +3944,14 @@ openSDL3(EngineOpenParams *openparams)
+ 	copyIdentity(vkGlobals.viewProj);
+ 	vkGlobals.im3dWorld.setIdentity();
+ 
++#ifdef REVC_PS4_VULKAN
++ vkGlobals.currentDisplay = 0;
++ vkGlobals.numDisplays = 1;
++ static SDL_DisplayID display = 0;
++ vkGlobals.displays = &display;
++ if(!ps4::vulkan::LoadGlobal())
++  return 0;
++#else
+ 	if(!SDL_InitSubSystem(SDL_INIT_VIDEO)){
+ 		RWERROR((ERR_GENERAL, SDL_GetError()));
+ 		return 0;
+@@ -3929,6 +3968,7 @@ openSDL3(EngineOpenParams *openparams)
+ 		return 0;
+ 	}
+ 
++#endif
+ 	makeVideoModeList(vkGlobals.currentDisplay);
+ 	return 1;
+ }
+@@ -3939,10 +3979,13 @@ closeSDL3(void)
+ 	if(!bChangingVideoMode) {
+ 		rwFree(vkGlobals.modes);
+ 		vkGlobals.modes = nil;
++#ifndef REVC_PS4_VULKAN
+ 		SDL_free(vkGlobals.displays);
+ 		vkGlobals.displays = nil;
+ 		SDL_Vulkan_UnloadLibrary();
+ 		SDL_QuitSubSystem(SDL_INIT_VIDEO);
++#endif
++
+ 	}
+ 	return 1;
+ }
+@@ -3991,6 +4034,10 @@ static bool32
+ createInstance(void)
+ {
+ 	Context *ctx = &vkGlobals.context;
++#ifdef REVC_PS4_VULKAN
++ unsigned sdlExtCount = 0;
++ const char **sdlExts = nil;
++#else
+ 	Uint32 sdlExtCount = 0;
+ 	const char * const *sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
+ 	if(sdlExts == nil){
+@@ -3998,10 +4045,11 @@ createInstance(void)
+ 		return 0;
+ 	}
+ 
++#endif
+ 	// Validation makes every Vulkan call several times slower. It used to be
+ 	// switched on whenever the layer was installed (any PC with the Vulkan
+ 	// SDK), so now it has to be asked for with LIBRW_VULKAN_VALIDATION=1.
+-	const char *validationEnv = SDL_getenv("LIBRW_VULKAN_VALIDATION");
++	const char *validationEnv = getenv("LIBRW_VULKAN_VALIDATION");
+ 	bool32 enableValidation = validationEnv && validationEnv[0] && validationEnv[0] != '0' &&
+ 		hasValidationLayer();
+ 
+@@ -4009,7 +4057,7 @@ createInstance(void)
+ 	if(enableValidation)
+ 		totalExtCount++;
+ 
+-	const char **extensions = rwNewT(const char*, totalExtCount, MEMDUR_FUNCTION | ID_DRIVER);
++	const char **extensions = rwNewT(const char*, totalExtCount ? totalExtCount : 1, MEMDUR_FUNCTION | ID_DRIVER);
+ 	if(extensions == nil)
+ 		return 0;
+ 	for(Uint32 i = 0; i < sdlExtCount; i++)
+@@ -4066,8 +4114,12 @@ createInstance(void)
+ 	if(!ok)
+ 		return 0;
+ 
+-	if(enableValidation){
+-		PFN_vkCreateDebugUtilsMessengerEXT createDebugMessenger =
++#ifdef REVC_PS4_VULKAN
++ if(!ps4::vulkan::LoadInstance(ctx->instance))
++  return 0;
++#endif
++ if(enableValidation){
++  PFN_vkCreateDebugUtilsMessengerEXT createDebugMessenger =
+ 			(PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(ctx->instance, "vkCreateDebugUtilsMessengerEXT");
+ 		if(createDebugMessenger)
+ 			createDebugMessenger(ctx->instance, &debugCreateInfo, nil, &ctx->debugMessenger);
+@@ -4081,11 +4133,13 @@ createInstance(void)
+ static bool32
+ createSurface(void)
+ {
++#ifndef REVC_PS4_VULKAN
+ 	Context *ctx = &vkGlobals.context;
+ 	if(!SDL_Vulkan_CreateSurface(ctx->window, ctx->instance, nil, &ctx->surface)){
+ 		RWERROR((ERR_GENERAL, SDL_GetError()));
+ 		return 0;
+ 	}
++#endif
+ 	return 1;
+ }
+ 
+@@ -4142,6 +4196,9 @@ loadRayQueryDeviceFunctions(void)
+ 	       ctx->getBufferDeviceAddressKHR != nil;
+ }
+ 
++#ifdef REVC_PS4_VULKAN
++static bool32 deviceHasSwapchain(VkPhysicalDevice) { return 1; }
++#else
+ static bool32
+ deviceHasSwapchain(VkPhysicalDevice device)
+ {
+@@ -4154,6 +4211,7 @@ deviceHasSwapchain(VkPhysicalDevice device)
+ 	return hasSwapchain;
+ }
+ 
++#endif
+ static bool32
+ findQueueFamilies(VkPhysicalDevice device, uint32 *graphicsFamily, uint32 *presentFamily)
+ {
+@@ -4168,8 +4226,12 @@ findQueueFamilies(VkPhysicalDevice device, uint32 *graphicsFamily, uint32 *prese
+ 	for(uint32 i = 0; i < count; i++){
+ 		if(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+ 			*graphicsFamily = i;
++#ifdef REVC_PS4_VULKAN
++  bool presentSupport = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
++#else
+ 		VkBool32 presentSupport = VK_FALSE;
+ 		vkGetPhysicalDeviceSurfaceSupportKHR(device, i, ctx->surface, &presentSupport);
++#endif
+ 		if(presentSupport)
+ 			*presentFamily = i;
+ 		if(*graphicsFamily != 0xFFFFFFFF && *presentFamily != 0xFFFFFFFF)
+@@ -4279,7 +4341,9 @@ createLogicalDevice(void)
+ 
+ 	const char *extensions[8];
+ 	uint32 extensionCount = 0;
++#ifndef REVC_PS4_VULKAN
+ 	extensions[extensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
++#endif
+ 
+ 	VkPhysicalDeviceFeatures2 enabledFeatures2;
+ 	VkPhysicalDeviceBufferDeviceAddressFeatures enabledBufferDeviceAddressFeatures;
+@@ -4326,7 +4390,11 @@ createLogicalDevice(void)
+ 
+ 	if(!vkOk(vkCreateDevice(ctx->physicalDevice, &createInfo, nil, &ctx->device), "vkCreateDevice"))
+ 		return 0;
+-	ctx->rayQueryEnabled = requestRayQuery && loadRayQueryDeviceFunctions();
++#ifdef REVC_PS4_VULKAN
++ if(!ps4::vulkan::LoadDevice(ctx->device))
++  return 0;
++#endif
++ ctx->rayQueryEnabled = requestRayQuery && loadRayQueryDeviceFunctions();
+ #ifdef __ANDROID__
+ 	__android_log_print(ANDROID_LOG_INFO, "librw-vulkan",
+ 		"Vulkan ray query %s (%s, %s, %s, %s, %s, %s)",
+@@ -4493,7 +4561,12 @@ chooseExtent(VkSurfaceCapabilitiesKHR *caps)
+ 		return caps->currentExtent;
+ 
+ 	int w = 0, h = 0;
+-	SDL_GetWindowSizeInPixels(vkGlobals.context.window, &w, &h);
++	#ifdef REVC_PS4_VULKAN
++ w = 1920;
++ h = 1080;
++#else
++ SDL_GetWindowSizeInPixels(vkGlobals.context.window, &w, &h);
++#endif
+ 	VkExtent2D extent;
+ 	extent.width = w < 1 ? 1 : (uint32)w;
+ 	extent.height = h < 1 ? 1 : (uint32)h;
+@@ -4601,7 +4674,7 @@ createOneRenderPass(VkAttachmentLoadOp colorLoadOp, VkAttachmentLoadOp depthLoad
+ 	colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+ 	colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+ 	colorAttachment.initialLayout = colorInitialLayout;
+-	colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++	colorAttachment.finalLayout = PresentImageLayout;
+ 
+ 	VkAttachmentDescription depthAttachment;
+ 	memset(&depthAttachment, 0, sizeof(depthAttachment));
+@@ -4735,6 +4808,19 @@ static bool32
+ createSwapchain(void)
+ {
+ 	Context *ctx = &vkGlobals.context;
++#ifdef REVC_PS4_VULKAN
++ ctx->swapchainFormat = VK_FORMAT_R8G8B8A8_UNORM;
++ ctx->swapchainExtent = {1920, 1080};
++ if(!ps4::vulkan::OpenScanout(ctx->physicalDevice, ctx->device, ctx->swapchainExtent))
++  return 0;
++ ctx->numSwapchainImages = ps4::vulkan::ScanoutCount;
++ ctx->swapchainImages = rwNewT(VkImage, ctx->numSwapchainImages, MEMDUR_EVENT | ID_DRIVER);
++ for(uint32 i = 0; i < ctx->numSwapchainImages; i++)
++  ctx->swapchainImages[i] = ps4::vulkan::ScanoutImage(i);
++ vkGlobals.canCopyFromSwapchain = 1;
++ vkGlobals.activePresentMode = VK_PRESENT_MODE_FIFO_KHR;
++ vkGlobals.availablePresentModes = 1u << VK_PRESENT_MODE_FIFO_KHR;
++#else
+ 	VkSurfaceCapabilitiesKHR caps;
+ 	vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx->physicalDevice, ctx->surface, &caps);
+ 
+@@ -4827,8 +4913,10 @@ createSwapchain(void)
+ 	vkGetSwapchainImagesKHR(ctx->device, ctx->swapchain, &ctx->numSwapchainImages, nil);
+ 	ctx->swapchainImages = rwNewT(VkImage, ctx->numSwapchainImages, MEMDUR_EVENT | ID_DRIVER);
+ 	vkGetSwapchainImagesKHR(ctx->device, ctx->swapchain, &ctx->numSwapchainImages, ctx->swapchainImages);
++#endif
+ 
+ 	ctx->swapchainImageViews = rwNewT(VkImageView, ctx->numSwapchainImages, MEMDUR_EVENT | ID_DRIVER);
++	memset(ctx->swapchainImageViews, 0, sizeof(VkImageView)*ctx->numSwapchainImages);
+ 	for(uint32 i = 0; i < ctx->numSwapchainImages; i++){
+ 		VkImageViewCreateInfo viewInfo;
+ 		memset(&viewInfo, 0, sizeof(viewInfo));
+@@ -4891,8 +4979,11 @@ createSwapchain(void)
+ 	allocInfo.commandPool = ctx->commandPool;
+ 	allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+ 	allocInfo.commandBufferCount = ctx->numSwapchainImages;
+-	if(!vkOk(vkAllocateCommandBuffers(ctx->device, &allocInfo, ctx->commandBuffers), "vkAllocateCommandBuffers"))
++	if(!vkOk(vkAllocateCommandBuffers(ctx->device, &allocInfo, ctx->commandBuffers), "vkAllocateCommandBuffers")){
++		rwFree(ctx->commandBuffers);
++		ctx->commandBuffers = nil;
+ 		return 0;
++	}
+ 
+ 	ctx->imagesInFlight = rwNewT(VkFence, ctx->numSwapchainImages, MEMDUR_EVENT | ID_DRIVER);
+ 	if(ctx->imagesInFlight == nil)
+@@ -4952,10 +5043,14 @@ destroySwapchain(void)
+ 	}
+ 	rwFree(ctx->swapchainImages);
+ 	ctx->swapchainImages = nil;
++#ifdef REVC_PS4_VULKAN
++ ps4::vulkan::CloseScanout(ctx->device);
++#else
+ 	if(ctx->swapchain != VK_NULL_HANDLE){
+ 		vkDestroySwapchainKHR(ctx->device, ctx->swapchain, nil);
+ 		ctx->swapchain = VK_NULL_HANDLE;
+ 	}
++#endif
+ 	ctx->numSwapchainImages = 0;
+ }
+ 
+@@ -5017,10 +5112,12 @@ recreateSurface(void)
+ 	if(ctx->device != VK_NULL_HANDLE)
+ 		vkDeviceWaitIdle(ctx->device);
+ 	destroySwapchain();
++#ifndef REVC_PS4_VULKAN
+ 	if(ctx->surface != VK_NULL_HANDLE){
+ 		vkDestroySurfaceKHR(ctx->instance, ctx->surface, nil);
+ 		ctx->surface = VK_NULL_HANDLE;
+ 	}
++#endif
+ 	if(!createSurface())
+ 		return 0;
+ 	return createSwapchain() && ensureDrawPipelines();
+@@ -5170,11 +5267,14 @@ beginSwapchainRenderPass(VkRenderPass renderPass, VkFramebuffer framebuffer, boo
+ 	resetCommandBindings();
+ }
+ 
++static int stopSDL3(void);
++
+ static int
+ startSDL3(void)
+ {
+ 	Context *ctx = &vkGlobals.context;
+ 	DisplayMode *mode = &vkGlobals.modes[vkGlobals.currentMode];
++#ifndef REVC_PS4_VULKAN
+ 	SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN;
+ 
+ 	if (vkGlobals.pWindow && *vkGlobals.pWindow) {
+@@ -5202,10 +5302,16 @@ startSDL3(void)
+ 		RWERROR((ERR_GENERAL, SDL_GetError()));
+ 		return 0;
+ 	}
++#endif
+ 
+ 	if(!createInstance() || !createSurface() || !selectPhysicalDevice() ||
+-	   !createLogicalDevice() || !createSwapchain() || !createSyncObjects() || !createDrawResources())
++	   !createLogicalDevice() || !createSwapchain() || !createSyncObjects() || !createDrawResources()){
++#ifdef REVC_PS4_VULKAN
++		fprintf(stderr, "[vulkan] renderer initialization failed\n");
++		stopSDL3();
++#endif
+ 		return 0;
++	}
+ 
+ 	resetRenderState();
+ 	*vkGlobals.pWindow = ctx->window;
+@@ -5216,6 +5322,16 @@ static int
+ stopSDL3(void)
+ {
+ 	Context *ctx = &vkGlobals.context;
++#ifdef REVC_PS4_VULKAN
++	if(ctx->device == VK_NULL_HANDLE || vkDeviceWaitIdle == nil){
++		if(ctx->device != VK_NULL_HANDLE && vkDestroyDevice != nil)
++			vkDestroyDevice(ctx->device, nil);
++		if(ctx->instance != VK_NULL_HANDLE && vkDestroyInstance != nil)
++			vkDestroyInstance(ctx->instance, nil);
++		resetContext(ctx);
++		return 1;
++	}
++#endif
+ 	if(ctx->device != VK_NULL_HANDLE)
+ 		vkDeviceWaitIdle(ctx->device);
+ 	destroyDrawResources();
+@@ -5225,8 +5341,10 @@ stopSDL3(void)
+ 		vkDestroyCommandPool(ctx->device, ctx->commandPool, nil);
+ 	if(ctx->device != VK_NULL_HANDLE)
+ 		vkDestroyDevice(ctx->device, nil);
++#ifndef REVC_PS4_VULKAN
+ 	if(ctx->surface != VK_NULL_HANDLE)
+ 		vkDestroySurfaceKHR(ctx->instance, ctx->surface, nil);
++#endif
+ 	if(ctx->debugMessenger != VK_NULL_HANDLE){
+ 		PFN_vkDestroyDebugUtilsMessengerEXT destroyDebugMessenger =
+ 			(PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(ctx->instance, "vkDestroyDebugUtilsMessengerEXT");
+@@ -5236,12 +5354,14 @@ stopSDL3(void)
+ 	}
+ 	if(ctx->instance != VK_NULL_HANDLE)
+ 		vkDestroyInstance(ctx->instance, nil);
++#ifndef REVC_PS4_VULKAN
+ 	if(ctx->window) {
+ 		if(!bChangingVideoMode) {
+ 			SDL_DestroyWindow(ctx->window);
+ 			*vkGlobals.pWindow = nil;
+ 		}
+ 	}
++#endif
+ 	resetContext(ctx);
+ 	return 1;
+ }
+@@ -5274,6 +5394,10 @@ beginFrame(void)
+ 	retireTextureUploadGarbage(ctx->currentFrame);
+ 	vkGlobals.uploadStagingOffset = 0;
+ 
++#ifdef REVC_PS4_VULKAN
++ if(!ps4::vulkan::AcquireScanout(ctx->currentImage))
++  return 0;
++#else
+ 	VkResult result = vkAcquireNextImageKHR(ctx->device, ctx->swapchain, UINT64_MAX,
+ 		ctx->imageAvailable[ctx->currentFrame], VK_NULL_HANDLE, &ctx->currentImage);
+ 	if(result == VK_ERROR_SURFACE_LOST_KHR)
+@@ -5282,6 +5406,7 @@ beginFrame(void)
+ 		return recreateSwapchain() && beginFrame();
+ 	if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+ 		return vkOk(result, "vkAcquireNextImageKHR");
++#endif
+ 
+ 	vkResetFences(ctx->device, 1, &ctx->inFlight[ctx->currentFrame]);
+ 	vkResetCommandBuffer(ctx->commandBuffers[ctx->currentFrame], 0);
+@@ -5508,7 +5633,7 @@ resumeSwapchainPass(void)
+ 	endActivePass();
+ 	// the last swapchain pass left the image ready for presenting
+ 	imageBarrier(ctx->commandBuffers[ctx->currentFrame], ctx->swapchainImages[ctx->currentImage],
+-		VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++		VK_IMAGE_ASPECT_COLOR_BIT, PresentImageLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+ 		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+ 		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+ 		VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+@@ -5751,17 +5876,26 @@ showRaster(Raster*, uint32 flags)
+ 	VkSubmitInfo submitInfo;
+ 	memset(&submitInfo, 0, sizeof(submitInfo));
+ 	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++#ifndef REVC_PS4_VULKAN
+ 	submitInfo.waitSemaphoreCount = 1;
+ 	submitInfo.pWaitSemaphores = &ctx->imageAvailable[ctx->currentFrame];
+ 	submitInfo.pWaitDstStageMask = waitStages;
++#endif
+ 	submitInfo.commandBufferCount = 1;
+ 	submitInfo.pCommandBuffers = &ctx->commandBuffers[ctx->currentFrame];
+-	submitInfo.signalSemaphoreCount = 1;
+-	submitInfo.pSignalSemaphores = &ctx->renderFinished[ctx->currentFrame];
++#ifndef REVC_PS4_VULKAN
++ submitInfo.signalSemaphoreCount = 1;
++ submitInfo.pSignalSemaphores = &ctx->renderFinished[ctx->currentFrame];
++#endif
+ 
+ 	if(!vkOk(vkQueueSubmit(ctx->graphicsQueue, 1, &submitInfo, ctx->inFlight[ctx->currentFrame]), "vkQueueSubmit"))
+ 		return;
+ 
++#ifdef REVC_PS4_VULKAN
++ if(vkOk(vkWaitForFences(ctx->device, 1, &ctx->inFlight[ctx->currentFrame],
++                         VK_TRUE, UINT64_MAX), "VideoOut render fence"))
++  ps4::vulkan::PresentScanout();
++#else
+ 	VkPresentInfoKHR presentInfo;
+ 	memset(&presentInfo, 0, sizeof(presentInfo));
+ 	presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+@@ -5778,6 +5912,7 @@ showRaster(Raster*, uint32 flags)
+ 		recreateSwapchain();
+ 	else if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+ 		vkOk(result, "vkQueuePresentKHR");
++#endif
+ 
+ 	ctx->currentFrame = (ctx->currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+ 	ctx->frameStarted = 0;
+@@ -5851,7 +5986,7 @@ rasterRenderFast(Raster *raster, int32 x, int32 y)
+ 	endActivePass();
+ 
+ 	transitionImageLayout(commandBuffer, ctx->swapchainImages[ctx->currentImage],
+-		VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++		PresentImageLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+ 	transitionImageLayout(commandBuffer, natdst->image, natdst->imageLayout,
+ 		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+ 

@@ -71,6 +71,7 @@ void glfwSetInputMode(GLFWwindow *window, int mode, int value);
 
 // Piglet / EGL, implemented by the PS4 layer (src/skel/ps4/ps4_gl.cpp)
 int PS4GL_Init(int *width, int *height);	// 1 when the GLES2 context is current
+int PS4GL_UseNativeResolution(void);
 void PS4GL_SwapBuffers(void);
 void *PS4GL_GetProcAddress(const char *name);
 int PS4GL_HaveShaderCompiler(void);

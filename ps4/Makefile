@@ -28,6 +28,12 @@ ifeq ($(DEBUG),1)
 else
   VARIANT := release
 endif
+ifneq ($(VULKAN_SDK),)
+  VARIANT := $(VARIANT)-vulkan
+  TITLE := reVC Vulkan Test
+  TITLE_ID := RVVK00002
+  CONTENT_ID := IV0000-RVVK00002_00-REVCVULKANTEST00
+endif
 OBJDIR    := $(CURDIR)/build/$(VARIANT)/obj
 STAGE     := $(CURDIR)/build/$(VARIANT)/pkg
 ELF       := $(CURDIR)/build/$(VARIANT)/revc.elf
@@ -98,6 +104,10 @@ GAME_FLAGS  := $(COMMON_FLAGS) -I$(ROOT)/vendor/librw -I$(SRC) $(GAME_INCS) -I$(
 LIBS := -lc -lkernel -lc++ -lc++abi -lSceSysmodule -lSceSystemService -lSceUserService \
   -lScePad -lSceAudioOut -lScePigletv2VSH -lSceLibcInternal -lSceMsgDialog -lSceCommonDialog
 
+ifneq ($(VULKAN_SDK),)
+include $(CURDIR)/vulkan/renderer.mk
+endif
+
 #---------------------------------------------------------------------------------
 # Objects
 #---------------------------------------------------------------------------------
@@ -106,6 +116,9 @@ LIBRW_OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS),$(call obj,$(s)))
 GAME_OBJS  := $(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(PS4_C_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
 OAL_OBJS   := $(foreach s,$(OAL_SRCS) $(OAL_C_SRCS),$(call obj,$(s)))
 ALL_OBJS   := $(GAME_OBJS) $(LIBRW_OBJS) $(OAL_OBJS)
+ifneq ($(VULKAN_SDK),)
+$(GAME_OBJS) $(LIBRW_OBJS): $(VULKAN_RW_STAMP)
+endif
 
 .DEFAULT_GOAL := all
 .PHONY: all clean objs elf oal rw game
@@ -120,13 +133,13 @@ define cxx_rule
 $(call obj,$(1)): $(1)
 	@mkdir -p $$(dir $$@)
 	@echo "  CXX $(subst $(ROOT)/,,$(1))"
-	@$(CXX) $(CXX_STD) $(2) -c $$< -o $$@
+	@$(CXX) $(CXX_STD) $(2) -c $(1) -o $$@
 endef
 define c_rule
 $(call obj,$(1)): $(1)
 	@mkdir -p $$(dir $$@)
 	@echo "  CC  $(subst $(ROOT)/,,$(1))"
-	@$(CC) -std=gnu11 $(2) -c $$< -o $$@
+	@$(CC) -std=gnu11 $(2) -c $(1) -o $$@
 endef
 
 $(foreach s,$(LIBRW_SRCS),$(eval $(call cxx_rule,$(s),$(LIBRW_FLAGS))))
@@ -148,6 +161,9 @@ FORCE:
 # working directory (src/skel/ps4/ps4_fs.cpp). malloc & co. are replaced by
 # the big flexible-memory mspace (ps4_mem.c) by symbol interposition.
 WRAPS := fopen open stat lstat access opendir mkdir rmdir remove unlink rename chdir getcwd realpath
+ifneq ($(VULKAN_SDK),)
+WRAPS += pthread_once
+endif
 $(ELF): $(ALL_OBJS)
 	@echo "  LD  $(notdir $@)"
 	@$(LD) -m elf_x86_64 -pie --script $(TC)/link.x --eh-frame-hdr \

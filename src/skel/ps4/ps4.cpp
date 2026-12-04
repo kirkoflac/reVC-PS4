@@ -3,7 +3,7 @@
 // SDL2 skeleton (src/skel/sdl2/sdl2.cpp); the PS4 parts are in the other
 // files of this folder.
 
-#if defined RW_GL3 && defined LIBRW_PS4
+#if defined(LIBRW_PS4) && (defined(RW_GL3) || defined(RW_VULKAN))
 
 long _dwOperatingSystemVersion;
 
@@ -45,6 +45,9 @@ long _dwOperatingSystemVersion;
 #include <orbis/Sysmodule.h>
 
 #include "ps4_platform.h"
+#ifdef REVC_HOST_VULKAN
+void HostVulkanFrame();
+#endif
 
 #define MAX_SUBSYSTEMS		(16)
 
@@ -61,6 +64,9 @@ static RwBool useDefault;
 static RwBool defaultFullscreenRes = FALSE;
 
 static psGlobalType PsGlobal;
+#ifdef RW_VULKAN
+static SDL_Window *VulkanWindow;
+#endif
 
 #define PSGLOBAL(var) (((psGlobalType *)(RsGlobal.ps))->var)
 
@@ -110,6 +116,11 @@ psCameraShowRaster(RwCamera *camera)
 		RwCameraShowRaster(camera, PSGLOBAL(window), rwRASTERFLIPWAITVSYNC);
 	else
 		RwCameraShowRaster(camera, PSGLOBAL(window), rwRASTERFLIPDONTWAIT);
+#if defined(REVC_PS4_VULKAN)
+	PS4_PerfFrame();
+#elif defined(REVC_HOST_VULKAN)
+	HostVulkanFrame();
+#endif
 }
 
 RwImage *
@@ -248,7 +259,17 @@ RwBool IsForegroundApp()
 	return !!ForegroundApp;
 }
 
-// One device (Piglet), one video mode: 1920x1080 (the PS4 scales it to the TV)
+extern "C" int
+PS4GL_UseNativeResolution(void)
+{
+	FILE *marker = fopen(PS4_DATA_DIR "/render1080p.txt", "r");
+	if(!marker)
+		return 0;
+	fclose(marker);
+	return 1;
+}
+
+// Piglet exposes one game mode, chosen when librw opens the renderer.
 RwBool
 psSelectDevice()
 {
@@ -426,8 +447,15 @@ GameMain(void)
 
 	openParams.width = RsGlobal.maximumWidth;
 	openParams.height = RsGlobal.maximumHeight;
+#ifdef RW_VULKAN
+	openParams.fullscreen = FALSE;
+#endif
 	openParams.windowtitle = RsGlobal.appName;
+#ifdef RW_VULKAN
+	openParams.window = &VulkanWindow;
+#else
 	openParams.window = &PSGLOBAL(window);
+#endif
 
 	ControlsManager.MakeControllerActionsBlank();
 	ControlsManager.InitDefaultControlConfiguration();
@@ -660,6 +688,15 @@ PS4_Exit(int code)
 #ifndef __GLIBC__
 extern "C" int pthread_attr_get_np(pthread_t, pthread_attr_t *);	// libkernel (pthread.h: _GNU_SOURCE only)
 #endif
+#ifdef RW_VULKAN
+static void*
+RunVulkanGame(void *)
+{
+	PS4_CrashHandlerThisThread();
+	GameMain();
+	return nil;
+}
+#else
 static bool s_glStarted;
 static volatile bool s_threadNoContext;
 
@@ -695,6 +732,8 @@ GameThread(void *onMain)
 	PS4_Exit(0);
 	return nil;
 }
+
+#endif
 
 extern "C" const char *g_PS4_BUILD;	// GitSHA1.cpp, made at every build
 
@@ -836,6 +875,24 @@ main(int argc, char *argv[])
 #if PS4_AUDIO_SELFTEST
 	PS4_AudioSelfTest();
 #endif
+#ifdef RW_VULKAN
+	if(!PS4_RunSetupScreen())
+		PS4_Exit(0);
+	PS4_Log("[main] game folder: %s", PS4_GetGameRoot());
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, GAME_STACK_SIZE);
+	pthread_t thread;
+	int ret = pthread_create(&thread, &attr, RunVulkanGame, nil);
+	pthread_attr_destroy(&attr);
+	if(ret != 0){
+		PS4_Log("[main] couldn't create Vulkan game thread (%d)", ret);
+		PS4_FatalError("Startup error", "The Vulkan game thread could not start. See revc.log.");
+		PS4_Exit(1);
+	}
+	pthread_join(thread, nil);
+	PS4_Exit(0);
+#else
 	s_glStarted = PS4GL_Init(NULL, NULL) != 0;
 	if(s_glStarted)
 		PS4GL_ReleaseCurrent();
@@ -866,6 +923,7 @@ main(int argc, char *argv[])
 		PS4GL_MakeCurrent();
 	GameThread((void*)1);
 	PS4_Exit(0);
+#endif
 	return 0;
 }
 

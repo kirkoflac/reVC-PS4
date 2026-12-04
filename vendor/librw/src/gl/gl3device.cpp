@@ -309,13 +309,7 @@ setGlRenderState(uint32 state, uint32 value)
 	case RWGL_DEPTHTEST: curGlState.depthTest = value; break;
 	case RWGL_DEPTHFUNC: curGlState.depthFunc = value; break;
 	case RWGL_DEPTHMASK: curGlState.depthMask = value; break;
-#ifdef LIBRW_PS4
-	// no face culling on Piglet: the cars came out inside out (front faces
-	// culled; what was drawn into the screen FBO had the other winding)
-	case RWGL_CULL: curGlState.cullEnable = false; break;
-#else
 	case RWGL_CULL: curGlState.cullEnable = value; break;
-#endif
 	case RWGL_CULLFACE: curGlState.cullFace = value; break;
 	case RWGL_STENCIL: curGlState.stencilEnable = value; break;
 	case RWGL_STENCILFUNC: curGlState.stencilFunc = value; break;
@@ -1637,6 +1631,8 @@ static const char *blitFS =
 "	gl_FragColor = texture2D(u_tex, v_tex);\n"
 "}\n";
 
+static int outputWidth, outputHeight;
+
 static GLuint
 compileBlitShader(GLenum type, const char *src)
 {
@@ -1663,8 +1659,9 @@ createMainFbo(void)
 
 	glGenTextures(1, &glGlobals.mainColorTex);
 	glBindTexture(GL_TEXTURE_2D, glGlobals.mainColorTex);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	GLint filter = w == outputWidth && h == outputHeight ? GL_NEAREST : GL_LINEAR;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nil);
@@ -1780,7 +1777,7 @@ presentMainFbo(void)
 
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	currentFramebuffer = 0;
-	glViewport(0, 0, glGlobals.winWidth, glGlobals.winHeight);
+	glViewport(0, 0, outputWidth, outputHeight);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
 	glUseProgram(glGlobals.blitProgram);
@@ -1820,13 +1817,16 @@ openPS4(EngineOpenParams *openparams)
 
 	memset(&gl3Caps, 0, sizeof(gl3Caps));
 
-	int w = 1920, h = 1080;
-	if(!PS4GL_Init(&w, &h)){
+	if(!PS4GL_Init(&outputWidth, &outputHeight)){
 		RWERROR((ERR_GENERAL, "PS4GL_Init failed"));
 		return 0;
 	}
+	bool nativeResolution = PS4GL_UseNativeResolution() || outputWidth < 1280 || outputHeight < 720;
+	int w = nativeResolution ? outputWidth : 1280;
+	int h = nativeResolution ? outputHeight : 720;
 	glGlobals.winWidth = w;
 	glGlobals.winHeight = h;
+	printf("[gl] render %dx%d, output %dx%d\n", w, h, outputWidth, outputHeight);
 
 	glGlobals.numModes = 1;
 	glGlobals.modes = rwNewT(DisplayMode, 1, ID_DRIVER);

@@ -332,6 +332,9 @@ LoadOwnShader(void)
 static bool
 InitGL(void)
 {
+#ifdef REVC_PS4_VULKAN
+	return false;
+#endif
 	if(s_glReady)
 		return true;
 	int w, h;
@@ -597,7 +600,11 @@ PS4_RunSetupScreen(void)
 	PS4RootCheck checks[PS4_MAX_ROOTS];
 	int numChecks = 0;
 	int use = PS4_CheckGameRoots(checks, &numChecks);
+	#if defined(REVC_PS4_VULKAN)
+	const bool shacc = true;
+#else
 	bool shacc = PS4GL_HaveShaderCompiler();
+#endif
 	if(use >= 0 && shacc){
 		PS4_SetGameRoot(checks[use].root);
 		return 1;

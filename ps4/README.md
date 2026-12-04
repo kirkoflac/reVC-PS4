@@ -86,6 +86,8 @@ Everything is in the game folder (`/data/reVC`, or the USB drive's):
   `/data/reVC/nolog.txt` turns it off.
 - `userfiles/` — the saves (`GTAVCsf*.b`) and the settings.
 - `reVC.ini` — reVC's settings.
+- `/data/reVC/render1080p.txt` — create this empty file and restart to render
+  at 1080p. By default, the game renders at 720p and scales to 1080p output.
 
 ## Building
 
@@ -121,6 +123,49 @@ ps4/hosttest/run.sh none HOST_SECONDS=4 HOST_SHOTS=1  # the set-up screen
 
 The frames go to `ps4/hosttest/build/shots`, the sound to
 `build/data/sound.wav`, the log to `build/data/reVC/revc.log`.
+
+On a Linux Wayland session with Mesa Zink and a Vulkan driver, prefix the
+same host test command with `HOST_ZINK=1` to run the GLES renderer over
+Vulkan. The `[gl] host GLES` line identifies Zink and the Vulkan device.
+This mode exercises the OpenGL renderer through a Vulkan driver on the PC.
+
+### Experimental native Vulkan renderer
+
+The regular PS4 package uses Piglet. The opt-in Vulkan build installs as
+**reVC Vulkan Test** (RVVK00002) and uses the same game directory and save
+slots. It uses the console's missing-files dialog. Its first port uses the
+standard librw pipelines at 1080p with vsync. Piglet-specific post-processing,
+the custom world and vehicle pipelines, screen droplets, and the intro video
+are unavailable in this build.
+
+Build with a clean copy of the librw Vulkan branch at
+`7f481fd7c619856dee6baa48c1f6f2cc8cc2eb2e` under `VULKAN_SDK/librw`. The
+build copies that revision and applies `ps4/vulkan/librw-ps4.patch`. Use the
+DolphinPS4 RADV SDK built for the Vulkan probe, with Vulkan headers under
+`VULKAN_SDK/headers/include` and the Mesa archives under
+`VULKAN_SDK/ps4/build/mesa`. The SDK also supplies the PacBrew zlib and cross-built
+libc++ used by those archives. The probe source bundle includes the Mesa
+patches and SDK build notes.
+
+```sh
+make -C ps4 VULKAN_SDK=/path/to/revc-vulkan-sdk -j$(nproc)
+```
+
+The result is `ps4/IV0000-RVVK00002_00-REVCVULKANTEST00.pkg`. Its log
+`/data/reVC/revc.log` reports the VideoOut mode and the first submitted frame.
+On hardware, verify the missing-files dialog, a new game, pause and resume,
+and saving and loading a slot.
+
+For a desktop test of the native renderer, build the same librw revision
+with SDL3 and Vulkan, then run:
+
+```sh
+make -C ps4/hosttest -j$(nproc) VULKAN_LIBRW=/path/to/librw \
+  VULKAN_HEADERS=/path/to/Vulkan-Headers/include \
+  VULKAN_LIBRW_ARCHIVE=/path/to/librw-build/src/librw.a
+HOST_NATIVE_VULKAN=1 ps4/hosttest/run.sh "/path/to/Grand Theft Auto Vice City" \
+  HOST_SECONDS=38 HOST_SAVEAT=30 HOST_PAD="12-12.3:4000,15-15.3:4000,18-18.3:4000"
+```
 
 ### How the port works
 

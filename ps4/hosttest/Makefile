@@ -49,6 +49,18 @@ WRAPS := fopen open stat lstat access opendir mkdir rmdir remove unlink rename c
 LDFLAGS := -fsanitize=address $(foreach w,$(WRAPS),-Wl,--wrap=$(w))
 LIBS := -lSDL2 -lGLESv2 -lopenal -lpthread -lm
 
+ifneq ($(VULKAN_LIBRW),)
+OBJDIR := $(CURDIR)/build/vulkan-obj
+BIN := $(CURDIR)/build/revc-host-vulkan
+LIBRW_SRCS :=
+LIBRW_C_SRCS :=
+HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_vulkan.cpp $(CURDIR)/host_save.cpp
+COMMON := $(filter-out -DRW_GL3,$(COMMON)) -DRW_VULKAN -DLIBRW_SDL3 -DREVC_HOST_VULKAN
+GAME_FLAGS := $(filter-out -DRW_GL3,$(GAME_FLAGS)) -DRW_VULKAN -DLIBRW_SDL3 -DREVC_HOST_VULKAN
+GAME_FLAGS := -I$(VULKAN_LIBRW) -isystem $(VULKAN_HEADERS) $(GAME_FLAGS)
+LIBS := $(VULKAN_LIBRW_ARCHIVE) -lSDL3 -lvulkan -lGLESv2 -lopenal -lpthread -lm
+endif
+
 obj = $(OBJDIR)/$(subst $(ROOT)/,,$(basename $(1))).o
 OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS) $(GAME_SRCS) $(PS4_SRCS) $(PS4_C_SRCS) $(HOST_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
 

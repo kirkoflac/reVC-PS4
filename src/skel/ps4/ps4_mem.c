@@ -73,6 +73,9 @@ static mspace      s_dl;   /* fallback, when s_mspace couldn't be created */
  * and the system dialogs (on hardware, with 640 MB to 1.25 GB:
  * eglGetDisplay gave no display and sceMsgDialogInitialize crashed). */
 static const size_t s_trySizes[] = {
+#ifdef REVC_PS4_VULKAN
+	0x10000000ULL, /* 256 MB, including RADV's CPU-side allocations */
+#endif
 	/* the game peaked at ~62 MB (hosttest) and used 40 MB on hardware; the
 	 * rest of the direct memory is for Piglet (ps4_gl.cpp) */
 	0x08000000ULL, /* 128 MB */

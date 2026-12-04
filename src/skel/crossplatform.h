@@ -9,6 +9,9 @@
 #ifdef LIBRW_SDL2
 #include <SDL.h>
 #endif
+#if defined(RW_VULKAN) && defined(LIBRW_PS4)
+#include "src/gl/ps4_glfw.h"
+#endif
 
 // This is the common include for platform/renderer specific skeletons(glfw.cpp, win.cpp etc.) and using cross platform things (like Windows directories wrapper, platform specific global arrays etc.) 
 // Functions that's different on glfw and win but have same signature, should be located on platform.h.
@@ -69,7 +72,7 @@ int _caserename(const char *old_filename, const char *new_filename);
 #define caserename _caserename
 #endif
 
-#if defined(RW_GL3)
+#if defined(RW_GL3) || (defined(RW_VULKAN) && defined(LIBRW_PS4))
 typedef struct
 {
 #if defined(LIBRW_SDL2)
