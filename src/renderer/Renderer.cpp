@@ -657,6 +657,22 @@ enum Visbility
 #define OTHERUNAVAILABLE (other != -1 && CModelInfo::GetModelInfo(other)->GetRwObject() == nil)
 #define CANTIMECULL (!OTHERUNAVAILABLE)
 
+#ifdef __PS4__
+uint32 gPS4TinyCulled;	// for [perf] (ps4_perf.cpp)
+// the bounding sphere (larger than the model) is under ~5 pixels across at
+// 1280 wide: a pixel is ~0.00095 radians of the 70-degree view, the radius
+// limit 0.0025 radians, times the camera's zoom (LODDistMultiplier). Only
+// beyond 60 m
+static bool
+IsTinyOnScreen(CEntity *ent, float dist)
+{
+	if(dist < 60.0f)
+		return false;
+	float r = ent->GetBoundRadius() * TheCamera.LODDistMultiplier;
+	return r < dist * 0.0025f;
+}
+#endif
+
 int32
 CRenderer::SetupEntityVisibility(CEntity *ent)
 {
@@ -777,6 +793,15 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 			mi->m_alpha = 255;
 			return VIS_OFFSCREEN;
 		}
+#ifdef __PS4__
+		// small things far away (a few pixels across at 720p) aren't drawn:
+		// every draw costs the PS4's GL driver ~10 us of the game's frame
+		if(IsTinyOnScreen(ent, dist)){
+			gPS4TinyCulled++;
+			mi->m_alpha = 255;
+			return VIS_OFFSCREEN;
+		}
+#endif
 
 		if(mi->m_alpha != 255){
 			CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);

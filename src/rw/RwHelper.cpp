@@ -14,7 +14,9 @@ RtCharset *debugCharset;
 bool bDebugRenderGroups;
 #endif
 
-#ifdef PS2_ALPHA_TEST
+#if defined(PS2_ALPHA_TEST) && defined(__PS4__)
+bool gPS2alphaTest = false;	// see DUALPASS_SELECTOR (MenuScreensCustom.cpp)
+#elif defined(PS2_ALPHA_TEST)
 bool gPS2alphaTest = true;
 #else
 bool gPS2alphaTest = false;

@@ -53,7 +53,7 @@ struct GlGlobals
 	// to the default framebuffer.
 	uint32 mainFbo, mainColorTex, mainDepthRb, mainStencilRb;
 	uint32 blitProgram, blitVbo;
-	int32 blitPosLoc, blitTexLoc;
+	int32 blitPosLoc, blitTexLoc, blitTexelLoc;
 	bool32 packedDepthStencil;
 	uint32 depthFormat;	// of the main FBO and the ZBUFFER rasters
 #else

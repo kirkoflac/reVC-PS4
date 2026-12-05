@@ -61,7 +61,12 @@
 	#define FREE_CAM_TOGGLE
 #endif
 
-#ifdef PS2_ALPHA_TEST
+#if defined(PS2_ALPHA_TEST) && defined(__PS4__)
+	// PS4: off by default (it draws every see-through model twice, and the
+	// PS4's GL driver is slow per draw: trees and fences inland); its own
+	// ini key, so the setting saved by earlier builds (on) doesn't apply
+	#define DUALPASS_SELECTOR MENUACTION_CFO_SELECT, "FEM_2PR", { new CCFOSelect((int8*)&gPS2alphaTest, "Graphics", "PS2AlphaTestPS4", off_on, 2, false) }, 0, 0, MENUALIGN_LEFT,
+#elif defined(PS2_ALPHA_TEST)
 	#define DUALPASS_SELECTOR MENUACTION_CFO_SELECT, "FEM_2PR", { new CCFOSelect((int8*)&gPS2alphaTest, "Graphics", "PS2AlphaTest", off_on, 2, false) }, 0, 0, MENUALIGN_LEFT,
 #else
 	#define DUALPASS_SELECTOR 

@@ -1631,6 +1631,50 @@ static const char *blitFS =
 "	gl_FragColor = texture2D(u_tex, v_tex);\n"
 "}\n";
 
+// FXAA (Lottes' console FXAA, as in the well-known GLSL port) in the same
+// pass as the scale to the output: one full-screen draw either way. Texel
+// offsets are the render target's; flat areas (most of the HUD) are left as
+// they are by the early out.
+static const char *fxaaFS =
+"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+"precision highp float;\n"
+"#else\n"
+"precision mediump float;\n"
+"#endif\n"
+"varying vec2 v_tex;\n"
+"uniform sampler2D u_tex;\n"
+"uniform vec2 u_texel;\n"
+"void main()\n"
+"{\n"
+"	vec3 luma = vec3(0.299, 0.587, 0.114);\n"
+"	vec3 rgbNW = texture2D(u_tex, v_tex + vec2(-1.0, -1.0)*u_texel).rgb;\n"
+"	vec3 rgbNE = texture2D(u_tex, v_tex + vec2( 1.0, -1.0)*u_texel).rgb;\n"
+"	vec3 rgbSW = texture2D(u_tex, v_tex + vec2(-1.0,  1.0)*u_texel).rgb;\n"
+"	vec3 rgbSE = texture2D(u_tex, v_tex + vec2( 1.0,  1.0)*u_texel).rgb;\n"
+"	vec3 rgbM = texture2D(u_tex, v_tex).rgb;\n"
+"	float lNW = dot(rgbNW, luma);\n"
+"	float lNE = dot(rgbNE, luma);\n"
+"	float lSW = dot(rgbSW, luma);\n"
+"	float lSE = dot(rgbSE, luma);\n"
+"	float lM = dot(rgbM, luma);\n"
+"	float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));\n"
+"	float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));\n"
+"	if(lMax - lMin < max(0.0312, lMax*0.125)){\n"
+"		gl_FragColor = vec4(rgbM, 1.0);\n"
+"		return;\n"
+"	}\n"
+"	vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));\n"
+"	float dirReduce = max((lNW + lNE + lSW + lSE)*(0.25/8.0), 1.0/128.0);\n"
+"	float rcpDirMin = 1.0/(min(abs(dir.x), abs(dir.y)) + dirReduce);\n"
+"	dir = clamp(dir*rcpDirMin, vec2(-8.0), vec2(8.0))*u_texel;\n"
+"	vec3 rgbA = 0.5*(texture2D(u_tex, v_tex + dir*(1.0/3.0 - 0.5)).rgb +\n"
+"	                 texture2D(u_tex, v_tex + dir*(2.0/3.0 - 0.5)).rgb);\n"
+"	vec3 rgbB = rgbA*0.5 + 0.25*(texture2D(u_tex, v_tex - dir*0.5).rgb +\n"
+"	                             texture2D(u_tex, v_tex + dir*0.5).rgb);\n"
+"	float lB = dot(rgbB, luma);\n"
+"	gl_FragColor = vec4((lB < lMin || lB > lMax) ? rgbA : rgbB, 1.0);\n"
+"}\n";
+
 static int outputWidth, outputHeight;
 
 static GLuint
@@ -1659,7 +1703,8 @@ createMainFbo(void)
 
 	glGenTextures(1, &glGlobals.mainColorTex);
 	glBindTexture(GL_TEXTURE_2D, glGlobals.mainColorTex);
-	GLint filter = w == outputWidth && h == outputHeight ? GL_NEAREST : GL_LINEAR;
+	// linear: the scale to the output, and FXAA's in-between samples
+	GLint filter = GL_LINEAR;
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1693,10 +1738,28 @@ createMainFbo(void)
 		return 0;
 	}
 
-	// the blit to the screen
+	// the blit to the screen: FXAA unless /data/reVC/nofxaa.txt, or its
+	// shader doesn't compile (then the plain one)
 	GLuint vs = compileBlitShader(GL_VERTEX_SHADER, blitVS);
 	if(vs == 0) return 0;
-	GLuint fs = compileBlitShader(GL_FRAGMENT_SHADER, blitFS);
+	GLuint fs = 0;
+	if(PS4GL_UseFXAA()){
+		fs = glCreateShader(GL_FRAGMENT_SHADER);
+		glShaderSource(fs, 1, &fxaaFS, nil);
+		glCompileShader(fs);
+		GLint fxaaOk = 0;
+		glGetShaderiv(fs, GL_COMPILE_STATUS, &fxaaOk);
+		if(!fxaaOk){
+			char log[1024] = "";
+			glGetShaderInfoLog(fs, sizeof(log), nil, log);
+			printf("[gl] FXAA shader didn't compile, no anti-aliasing: %s\n", log);
+			glDeleteShader(fs);
+			fs = 0;
+		}
+	}
+	printf("[gl] anti-aliasing: %s\n", fs ? "FXAA" : "off");
+	if(fs == 0)
+		fs = compileBlitShader(GL_FRAGMENT_SHADER, blitFS);
 	if(fs == 0) return 0;
 	GLuint prog = glCreateProgram();
 	glBindAttribLocation(prog, 0, "a_pos");
@@ -1716,6 +1779,7 @@ createMainFbo(void)
 	glGlobals.blitProgram = prog;
 	glGlobals.blitPosLoc = 0;
 	glGlobals.blitTexLoc = glGetUniformLocation(prog, "u_tex");
+	glGlobals.blitTexelLoc = glGetUniformLocation(prog, "u_texel");	// -1 without FXAA
 
 	static const float quad[] = { -1.0f, -1.0f,  1.0f, -1.0f,  -1.0f, 1.0f,  1.0f, 1.0f };
 	glGenBuffers(1, &glGlobals.blitVbo);
@@ -1782,6 +1846,8 @@ presentMainFbo(void)
 
 	glUseProgram(glGlobals.blitProgram);
 	glUniform1i(glGlobals.blitTexLoc, 0);
+	if(glGlobals.blitTexelLoc >= 0)
+		glUniform2f(glGlobals.blitTexelLoc, 1.0f/glGlobals.winWidth, 1.0f/glGlobals.winHeight);
 	glBindTexture(GL_TEXTURE_2D, glGlobals.mainColorTex);
 	glBindBuffer(GL_ARRAY_BUFFER, glGlobals.blitVbo);
 	glEnableVertexAttribArray(0);

@@ -269,6 +269,16 @@ PS4GL_UseNativeResolution(void)
 	return 1;
 }
 
+extern "C" int
+PS4GL_UseFXAA(void)
+{
+	FILE *marker = fopen(PS4_DATA_DIR "/nofxaa.txt", "r");
+	if(!marker)
+		return 1;
+	fclose(marker);
+	return 0;
+}
+
 // Piglet exposes one game mode, chosen when librw opens the renderer.
 RwBool
 psSelectDevice()

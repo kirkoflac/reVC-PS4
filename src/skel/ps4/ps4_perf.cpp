@@ -62,6 +62,7 @@ PS4_PerfGPU(double ms)
 		s_gpuWorst = ms;
 }
 static uint64_t s_worstFrame, s_lastFrame;
+extern uint32 gPS4TinyCulled;	// Renderer.cpp
 static uint64_t s_prevPhase[PS4_NUM_PHASES], s_prevSwap;	// at the last frame's end
 
 extern "C" void
@@ -138,6 +139,8 @@ PS4_PerfFrame(void)
 		n += snprintf(line+n, sizeof(line)-n, " | GPU %.1f ms a frame (worst %.0f)",
 			s_gpuMs / s_gpuFrames, s_gpuWorst);
 	n += snprintf(line+n, sizeof(line)-n, " | draw distance %.3f", CRenderer::ms_lodDistScale);
+	n += snprintf(line+n, sizeof(line)-n, " | small objects culled %.0f", (double)gPS4TinyCulled / s_frames);
+	gPS4TinyCulled = 0;
 	n += snprintf(line+n, sizeof(line)-n, " | per frame ms:");
 	for(int i = 0; i < PS4_NUM_PHASES; i++)
 		if(s_phaseTicks[i])
