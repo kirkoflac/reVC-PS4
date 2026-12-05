@@ -174,6 +174,12 @@ setMaxBonesFromDevice(void)
 {
 	GLint maxVecs = 0;
 	glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &maxVecs);
+#ifdef LIBRW_PS4_GNM
+	// PS4GL_GNM: the constants are a plain buffer (no 256-vector limit in
+	// practice), and the precompiled skin shaders (ps4/gnm/revc) were made
+	// with 64 bones: the source must stay exactly that
+	maxVecs = 64 + 64*4;
+#endif
 	int32 n = 64;
 	if(maxVecs > 0){
 		n = (maxVecs - 64) / 4;
