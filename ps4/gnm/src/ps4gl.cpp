@@ -84,6 +84,7 @@ static int s_back;										// какой кадр сейчас рисуем
 static int s_frame;
 static bool s_clearedBackThisFrame;
 static uint32_t s_lastClearBGRA = 0xFF000000u;
+static bool s_noMips;		// /data/ps4gl/nomips.txt: sample level 0 only (if mips look wrong on hardware)
 
 // ---- данные рисований на кадр (константы, таблицы V#, вершины переноса) ----
 // Two arenas, one per frame in flight (s_back), like the command buffers: a frame's
@@ -283,6 +284,13 @@ int ps4glInit( size_t videoPoolBytes )
 	s_frameDone = (volatile uint32_t *)PoolAlloc( 256, 256 );
 	if ( !s_frameDone ) return 0;
 	s_frameDone[0] = s_frameDone[1] = 1;
+	{
+		// The mip layout (linear aligned, as shadPS4 computes it) was never checked on a
+		// console: this file turns mip sampling off without a rebuild.
+		struct stat st;
+		s_noMips = stat( "/data/ps4gl/nomips.txt", &st ) == 0;
+		ps4glLog( "ps4gl: mipmaps %s", s_noMips ? "OFF (/data/ps4gl/nomips.txt)" : "on (RGBA8, power of two, >= 64 wide; /data/ps4gl/nomips.txt turns them off)" );
+	}
 	s_back = 0; s_fbIdx = 0; s_flipsPending = 0;
 	DrawInit();
 	ApplySupersampling();
@@ -900,6 +908,7 @@ static bool TexAlloc( Texture *t, int w, int h, int requested = 0 )
 // сколько уровней подряд от 0 загружено (минус один) — это LAST_LEVEL у T#
 static int TexLastLevel( const Texture *t )
 {
+	if ( s_noMips ) return 0;
 	int last = 0;
 	while ( last + 1 < t->sampleLevels && ( t->filled >> ( last + 1 ) & 1 ) ) last++;
 	return last;
