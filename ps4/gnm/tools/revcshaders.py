@@ -22,9 +22,10 @@ Regenerating everything: ps4/gnm/tools/dump_revc_shaders.sh (see ps4/gnm/README.
 """
 from pathlib import Path
 import sbformat
-from shader_recipes import GL, literals, permutations
+from shader_recipes import GL, literals, permutations, screen_sources
 import glob
 import os
+import struct
 import subprocess
 import shutil
 import sys
@@ -123,14 +124,34 @@ def cmd_check():
     if absent:
         raise SystemExit("missing reachable sources: " + ", ".join(
             "%016x.%s" % (fnv1a64(data), ext) for ext, data in sorted(absent)))
+    # Check the actual GPU interface of every possible partner for a
+    # substituted vertex stage (the driver matches varyings by name).
+    interfaces = {}
     for h, ext, _, data in catalog:
         path = Path(sb_path(h, ext))
         try:
-            blob = sbformat.parse_blob(path.read_bytes() + bytes(4))
+            raw = path.read_bytes()
+            program_size, = struct.unpack_from("<I", raw, 16 + len(data))
+            if len(raw) != 20 + len(data) + program_size:
+                raise ValueError("incorrect binary length")
+            blob = sbformat.parse_blob(raw + bytes(4))
+            meta = blob["program"]["meta"]
+            fields = meta["outs" if ext == "vert" else "ins"]
+            interfaces[ext, data] = {(f["name"], f["raw"][0] & 255) for f in fields}
             if blob["src"] != data or blob["program"]["gnm"]["stype"] != (1 if ext == "vert" else 2):
                 raise ValueError("wrong source or stage")
         except Exception as exc:
             raise SystemExit(f"{path}: invalid or missing binary ({exc}); run revcshaders.py compile --force")
+    fallback = fallbacks()
+    screen = set(screen_sources())
+    for key in required:
+        if key[0] == "frag":
+            vertex = fallback["Screen" if key in screen else "World"]
+            missing = interfaces[key] - interfaces[vertex]
+            if missing:
+                raise SystemExit(f"fallback vertex lacks {missing} for {fnv1a64(key[1]):016x}.frag")
+    if interfaces[fallback["Flat"]]:
+        raise SystemExit("flat fallback must accept any vertex stage without varying inputs")
     print(f"{len(required)} distinct reachable shader sources, {len(catalog)} embedded binaries")
 
 

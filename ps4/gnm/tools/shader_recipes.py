@@ -16,15 +16,24 @@ def literals(path):
             for name, parts in LITERAL.findall(path.read_text())}
 
 
-def permutations():
-    device = literals(GL / "gl3device.cpp")
-    for path, names in [(GL / "gl3device.cpp", ("blitVS", "blitFS", "fxaaFS")),
-                        (SKEL / "ps4_ui.cpp", ("vsrc", "fsrc")),
-                        (SKEL / "ps4_intro.cpp", ("s_vs", "s_fs"))]:
+def screen_sources():
+    for path in (GL / "gl3device.cpp", SKEL / "ps4_ui.cpp", SKEL / "ps4_intro.cpp"):
+        code = path.read_text()
         values = literals(path)
-        for i, name in enumerate(names):
-            yield ("frag" if i else "vert"), values[name].encode()
+        # Direct one-part submissions, including FXAA and the setup UI.
+        stages = dict(re.findall(r'(\w+)\s*=\s*glCreateShader\(GL_(VERTEX|FRAGMENT)_SHADER\)', code))
+        for shader, name in re.findall(r'glShaderSource\((\w+),\s*1,\s*&(\w+),', code):
+            if name == "src":
+                continue  # forwarded by compileBlitShader or Compile below
+            yield ("vert" if stages[shader] == "VERTEX" else "frag"), values[name].encode()
+        # The intro and the plain present pass use compilation helpers.
+        for stage, name in re.findall(r'(?:compileBlitShader|Compile)\(GL_(VERTEX|FRAGMENT)_SHADER,\s*(\w+)\)', code):
+            yield ("vert" if stage == "VERTEX" else "frag"), values[name].encode()
 
+
+def permutations():
+    yield from screen_sources()
+    device = literals(GL / "gl3device.cpp")
     bones = (GL / "gl3shader.cpp").read_text()
     if not re.search(r'#ifdef LIBRW_PS4_GNM\s+(?://[^\n]*\s+)*maxVecs = 64 \+ 64\*4;', bones):
         raise ValueError("GNM uniform budget changed; review reachable bone counts")
