@@ -835,6 +835,7 @@ struct Texture
 	int levels = 1, sampleLevels = 1;
 	GLenum immutableFormat = 0, compressedFormat = 0;
 	uint32_t filled = 1;					// какие уровни уже загружены
+	int usedFrame = -1000;					// last frame that sampled it (TexBeforeCpuWrite)
 	size_t mipOff[16] = {};
 	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {};
 };
@@ -893,7 +894,8 @@ static bool TexAlloc( Texture *t, int w, int h, int requested = 0 )
 		sampleLevels = std::min( levels, sampleLevels );
 	}
 	t->sampleLevels = sampleLevels;
-	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels;
+	// (memory a frame on the GPU may still sample is not cleared under it: new memory then)
+	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels && t->usedFrame < s_frameNo - 1;
 	if ( !same )
 	{
 		void *mem = GpuAlloc( bytes ? bytes : 256, 0x10000 );
@@ -903,12 +905,31 @@ static bool TexAlloc( Texture *t, int w, int h, int requested = 0 )
 		t->bytes = bytes ? bytes : 256;
 		memset( t->mem, 0, bytes );
 		t->filled = 1;
+		t->usedFrame = -1000;
 	}
 	t->w = w; t->h = h; t->pitch = pitch; t->rows = rows; t->levels = levels;
 	memcpy( t->mipOff, mipOff, sizeof( mipOff ) ); memcpy( t->mipPitch, mipPitch, sizeof( mipPitch ) );
 	memcpy( t->mipW, mipW, sizeof( mipW ) ); memcpy( t->mipH, mipH, sizeof( mipH ) );
 	return t->mem != NULL;
 }
+// The CPU is about to write texels. Frames are recorded whole and run on the GPU after
+// the swap, one of them possibly still running: if this or the previous frame samples
+// the texture, the write would show up in those draws (a video frame torn, an earlier
+// draw of this frame seeing the new picture). Give the texture new memory instead, as
+// glBufferData does for buffers; the old one is freed once those frames are done.
+// whole: the write replaces all there is (level 0 of a texture without mips), so the
+// old texels needn't be copied (reading video memory with the CPU is slow).
+static void TexBeforeCpuWrite( Texture *t, bool whole )
+{
+	if ( !t->mem || t->usedFrame < s_frameNo - 1 ) return;
+	void *mem = GpuAlloc( t->bytes, 0x10000 );
+	if ( !mem ) return;									// no memory: write in place (may tear)
+	if ( !whole || t->levels > 1 ) memcpy( mem, t->mem, t->bytes );
+	GpuFreeLater( t->mem, t->bytes );
+	t->mem = mem;
+	t->usedFrame = -1000;
+}
+
 // сколько уровней подряд от 0 загружено (минус один) — это LAST_LEVEL у T#
 static int TexLastLevel( const Texture *t )
 {
@@ -1061,6 +1082,7 @@ static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLe
 		size_t off = (uintptr_t)pixels, need = (size_t)(h-1) * srow + (size_t)w * sbpp;
 		if ( off > b->size || need > b->size - off ) { GlError( GL_INVALID_OPERATION ); return; }
 	}
+	TexBeforeCpuWrite( t, level == 0 && x0 == 0 && y0 == 0 && w >= t->w && h >= t->h );
 	uint8_t *base = (uint8_t *)t->mem + t->mipOff[level];
 	int pitch = t->mipPitch[level], maxRows = level ? t->mipH[level] : t->rows, maxW = level ? t->mipW[level] : t->pitch;
 	if ( x0 + w > maxW ) w = maxW - x0;
@@ -1482,6 +1504,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			if ( !t || !t->mem ) t = &s_whiteTex;
 			if ( s_unitNot2D[unit & 31] ) t = &s_blackTex;
 			if ( !TexFitsMemory( t ) ) t = &s_whiteTex;
+			t->usedFrame = s_frameNo;
 			if ( type == 0x00 ) { TSharp( v, t ); n = 8; HOSTCHECK_T( v ); }
 			else
 			{
@@ -2074,7 +2097,8 @@ static int CompressedKind( GLenum ifmt )
 // распаковать прямоугольник блоков в текстуру RGBA8 (x0, y0 — в пикселях, кратны 4)
 static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, const uint8_t *src, size_t size, int level = 0 )
 {
-	if ( level < 0 || level >= t->levels ) return;
+	if ( level < 0 || level >= t->levels || !t->mem ) return;
+	TexBeforeCpuWrite( t, level == 0 && x0 == 0 && y0 == 0 && w >= t->w && h >= t->h );
 	uint8_t *dstBase = (uint8_t *)t->mem + t->mipOff[level];
 	int dPitch = t->mipPitch[level], dW = t->mipW[level], dH = t->mipH[level];
 	int bw = ( w + 3 ) / 4, bh = ( h + 3 ) / 4, bb = kind == 1 ? 8 : 16;
@@ -2817,6 +2841,7 @@ void glGenerateMipmap( GLenum target )
 {
 	Texture *t = BoundTex( target );
 	if ( !t || !t->mem || t->bpe != 4 || t->block != 1 ) return;
+	TexBeforeCpuWrite( t, false );
 	for ( int l = 1; l < t->sampleLevels; l++ )
 	{
 		const uint8_t *src = (const uint8_t *)t->mem + t->mipOff[l - 1];
