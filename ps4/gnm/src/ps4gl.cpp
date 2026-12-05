@@ -1073,6 +1073,26 @@ static void TSharp( uint32_t *d, const Texture *t )
 	d[5] = d[6] = d[7] = 0;
 }
 
+// What the texture unit may read for this T# (size, pitch, sampled levels) must lie
+// inside the texture's memory: a read past it can fault the GPU. Never expected to
+// fail; logged and replaced by the white texture if it does.
+static bool TexFitsMemory( const Texture *t )
+{
+	bool ok = t->mem && t->w >= 1 && t->h >= 1 && t->w <= 16384 && t->h <= 16384 &&
+	          ( t->w + t->block - 1 ) / t->block <= t->pitch && ( t->h + t->block - 1 ) / t->block <= t->rows &&
+	          (size_t)t->pitch * t->rows * t->bpe <= t->bytes;
+	for ( int l = 1, last = ok ? TexLastLevel( t ) : 0; l <= last && ok; l++ )
+		ok = t->mipW[l] == std::max( 1, t->w >> l ) && t->mipH[l] == std::max( 1, t->h >> l ) && t->mipPitch[l] >= t->mipW[l] &&
+		     t->mipOff[l] + (size_t)t->mipPitch[l] * t->mipH[l] * t->bpe <= t->bytes;
+	if ( !ok )
+	{
+		static int s_said;
+		if ( s_said++ < 5 ) ps4glLog( "ps4gl: texture %dx%d (pitch %d, rows %d, %llu bytes, %d levels) doesn't fit its memory: drawn white",
+		                              t->w, t->h, t->pitch, t->rows, (unsigned long long)t->bytes, TexLastLevel( t ) + 1 );
+	}
+	return ok;
+}
+
 static uint32_t WrapMode( GLenum w ) { return w == 0x8370 ? 1 : w == 0x812F ? 2 : w == 0x812D ? 6 : 0; }
 static uint32_t FilterMode( GLenum f ) { return ( f == GL_NEAREST || f == GL_NEAREST_MIPMAP_NEAREST || f == GL_NEAREST_MIPMAP_LINEAR ) ? 0 : 1; }
 static void SSharp( uint32_t *d, GLenum ws, GLenum wt, GLenum minF, GLenum magF, int lastLevel = 0 )
@@ -1119,11 +1139,22 @@ static bool GetTarget( GLuint fboId, Target &t )
 	auto it = s_fbos.find( fboId );
 	if ( it == s_fbos.end() ) return false;
 	Texture *c = it->second.colorRb ? ( s_rbs.count( it->second.color ) ? s_rbs[it->second.color] : NULL ) : TexOf( it->second.color );
-	if ( !c || !c->mem || c->depth ) return false;
+	if ( !c || !c->mem || c->depth || c->w < 1 || c->h < 1 ) return false;
 	t.color = c->mem; t.pitch = c->pitch; t.w = c->w; t.h = c->h; t.rows = c->rows;
 	t.cbFormat = c->cbFormat; t.cbNumber = c->cbNumber; t.swap = c->bgra ? 1 : 0; t.flipY = false;
 	Texture *d = it->second.depthRb ? ( s_rbs.count( it->second.depth ) ? s_rbs[it->second.depth] : NULL ) : TexOf( it->second.depth );
-	if ( d && d->mem && d->depth ) { t.depth = d->mem; t.dpitch = d->pitch; t.drows = d->rows; }
+	if ( d && d->mem && d->depth )
+	{
+		// The rasteriser covers the colour target (scissor = its size): a smaller depth
+		// buffer would be written past its end by the GPU. Draw without depth then.
+		if ( d->pitch < t.w || d->rows < t.h )
+		{
+			static int s_said;
+			if ( s_said++ < 5 ) ps4glLog( "ps4gl: framebuffer %u: depth %dx%d smaller than colour %dx%d: drawing without depth",
+			                              fboId, d->w, d->h, t.w, t.h );
+		}
+		else { t.depth = d->mem; t.dpitch = d->pitch; t.drows = d->rows; }
+	}
 	return true;
 }
 
@@ -1379,6 +1410,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			Texture *t = TexOf( s_bound2D[unit & 31] );
 			if ( !t || !t->mem ) t = &s_whiteTex;
 			if ( s_unitNot2D[unit & 31] ) t = &s_blackTex;
+			if ( !TexFitsMemory( t ) ) t = &s_whiteTex;
 			if ( type == 0x00 ) { TSharp( v, t ); n = 8; }
 			else
 			{
@@ -1722,7 +1754,7 @@ static void DrawInit()
 	s_blitVs = GpuCopy( g_blitVs, sizeof( g_blitVs ) );
 	s_blitPs = GpuCopy( g_blitPs, sizeof( g_blitPs ) );
 	s_clearPs = GpuCopy( g_clearPs, sizeof( g_clearPs ) );
-	s_whiteTex.w = s_whiteTex.h = 1; s_whiteTex.pitch = 64; s_whiteTex.rows = 8; s_whiteTex.bpe = 4;
+	s_whiteTex.w = s_whiteTex.h = 1; s_whiteTex.pitch = 64; s_whiteTex.rows = 8; s_whiteTex.bpe = 4; s_whiteTex.bytes = 64 * 8 * 4;
 	s_whiteTex.sel = SEL_RGBA;			// без этого все каналы = 0 (прозрачно-чёрная «белая» заглушка)
 	s_blackTex = s_whiteTex;
 	s_blackTex.mem = GpuAlloc( 64 * 8 * 4, 0x10000 );
@@ -2104,7 +2136,14 @@ void glCopyTexImage2D( GLenum target, GLint level, GLenum fmt, GLint x, GLint y,
 	{
 		TexChooseFormat( t, fmt, GL_RGBA, GL_UNSIGNED_BYTE );
 		t->compressedFormat = 0;
-		if ( !w || !h ) { t->w = t->mipW[0] = w; t->h = t->mipH[0] = h; return; }
+		if ( !w || !h )
+		{
+			// an empty image: no memory (drawn as the white texture), never a T# of width 0
+			if ( t->mem ) GpuFreeLater( t->mem, t->bytes );
+			t->mem = NULL; t->bytes = 0; t->levels = 1;
+			t->w = t->mipW[0] = w; t->h = t->mipH[0] = h;
+			return;
+		}
 		if ( !TexAlloc( t, w, h ) ) return;
 		if ( fmt == GL_RGB ) t->sel = (SEL_RGBA & 0x1FF) | (1u << 9);
 		else if ( fmt == GL_ALPHA ) t->sel = 7u << 9;
