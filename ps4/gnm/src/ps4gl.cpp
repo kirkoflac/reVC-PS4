@@ -296,9 +296,13 @@ int ps4glInit( size_t videoPoolBytes )
 		ps4glLog( "ps4gl: mipmaps %s", s_noMips ? "OFF (/data/ps4gl/nomips.txt)" : "on (RGBA8, power of two, >= 64 wide; /data/ps4gl/nomips.txt turns them off)" );
 	}
 	s_back = 0; s_fbIdx = 0; s_flipsPending = 0;
+	ps4glLog( "ps4gl: init: draw resources" );
 	DrawInit();
+	ps4glLog( "ps4gl: init: draw resources ready (upload %p %p)", s_upload[0], s_upload[1] );
 	ApplySupersampling();
+	ps4glLog( "ps4gl: init: first command buffer (sceGnmDrawInitDefaultHardwareState350)" );
 	BeginFrameCommands();
+	ps4glLog( "ps4gl: init: done, %d dwords of hardware state", (int)( s_cmd - s_dcb[s_back] ) );
 	return 1;
 }
 

@@ -28,6 +28,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #include "ps4gl.h"
 #include "ps4_platform.h"
@@ -47,10 +48,31 @@ struct PS4GnmShaderBlob { uint64_t hash; int stage; const uint8_t *data; size_t 
 extern "C" const PS4GnmShaderBlob g_PS4GnmShaders[];
 extern "C" const int g_PS4GnmNumShaders;
 
+// Driver lines are rare (start-up, warnings, a stats line every 600 frames):
+// each one goes to disk at once, so a hang or a kill keeps the last one.
 static void
 DriverLog(const char *line)
 {
 	PS4_Log("[ps4gl] %s", line);
+	int fd = PS4_LogFd();
+	if(fd >= 0) fsync(fd);
+}
+
+// Until the first frame is on screen, a heartbeat every 2 s: a log that ends
+// with heartbeats is a hang at the last [boot]/[ps4gl] line; one that ends
+// without them is the process killed there.
+static volatile int s_firstPresentDone;
+static void *
+StartupHeartbeat(void *)
+{
+	for(int t = 2; t <= 120 && !s_firstPresentDone; t += 2){
+		usleep(2000000);
+		if(s_firstPresentDone) break;
+		PS4_Log("[alive] %d s, first frame not shown yet", t);
+		int fd = PS4_LogFd();
+		if(fd >= 0) fsync(fd);
+	}
+	return NULL;
 }
 
 extern "C" const uint64_t g_PS4FallbackWorld, g_PS4FallbackScreen, g_PS4FallbackFlat;
@@ -85,6 +107,10 @@ PS4GL_Init(int *width, int *height)
 		size_t d, f;
 		PS4_MemFree(&d, &f);
 		PS4_Log("[gl] PS4GL_GNM: free before ps4glInit: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
+	}
+	{
+		pthread_t hb;
+		if(pthread_create(&hb, NULL, StartupHeartbeat, NULL) == 0) pthread_detach(hb);
 	}
 	PS4_GnmBoot("enter ps4glInit");
 	if(!ps4glInit(s_videoPoolBytes)){
@@ -498,6 +524,7 @@ PS4GL_SwapBuffers(void)
 		PS4_PerfGLEnd(PS4_GL_SWAP, t0, 0);
 		if(!presented){
 			PS4_GnmBoot("first present returned");
+			s_firstPresentDone = 1;
 			presented = true;
 		}
 		FrameStats();
