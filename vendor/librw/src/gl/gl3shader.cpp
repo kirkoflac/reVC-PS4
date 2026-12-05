@@ -297,6 +297,19 @@ Shader::create(const char **vsrc, const char **fsrc)
 	static int created;
 	created++;
 	printf("[gl] shader program #%d\n", created);
+	// REVC_SHADERDUMP=dir (the Linux test build): each program's two
+	// sources, as compiled, to dir/N.vert and dir/N.frag
+	if(const char *dumpDir = getenv("REVC_SHADERDUMP")){
+		for(int stage = 0; stage < 2; stage++){
+			char path[512];
+			snprintf(path, sizeof(path), "%s/%d.%s", dumpDir, created, stage ? "frag" : "vert");
+			if(FILE *f = fopen(path, "w")){
+				for(const char **part = stage ? fsrc : vsrc; *part; part++)
+					fputs(*part, f);
+				fclose(f);
+			}
+		}
+	}
 #endif
 	fail = compileshader(GL_VERTEX_SHADER, vsrc, &vs);
 	if(fail)
