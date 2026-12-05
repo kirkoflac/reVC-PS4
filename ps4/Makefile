@@ -36,7 +36,9 @@ ifneq ($(VULKAN_SDK),)
 endif
 # GAME_CATEGORY=1: the same game installed as a game (CATEGORY gd) rather
 # than an application (gde), under its own title ID so both can be installed.
-# A test: early builds as gd got no display from Piglet on hardware
+# Tested on hardware (build d6897a86): as gd, eglGetDisplay returns
+# EGL_NO_DISPLAY (0x3000), as with the early gd builds. Piglet only works in
+# an application (gde): keep gde for the real PKG
 SFO_CATEGORY := gde
 ifeq ($(GAME_CATEGORY),1)
   VARIANT := $(VARIANT)-game
