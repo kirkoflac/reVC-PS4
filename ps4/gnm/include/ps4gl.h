@@ -64,6 +64,18 @@ void glGenVertexArrays( GLsizei n, GLuint *arrays );
 void glDeleteVertexArrays( GLsizei n, const GLuint *arrays );
 GLboolean glIsVertexArray( GLuint array );
 
+void glGenQueriesEXT( GLsizei n, GLuint *ids );
+GLboolean glIsQueryEXT( GLuint id );
+void glDeleteQueriesEXT( GLsizei n, const GLuint *ids );
+void glBeginQueryEXT( GLenum target, GLuint id );
+void glEndQueryEXT( GLenum target );
+void glQueryCounterEXT( GLuint id, GLenum target );
+void glGetQueryObjectivEXT( GLuint id, GLenum pname, GLint *v );
+void glGetQueryObjectuivEXT( GLuint id, GLenum pname, GLuint *v );
+void glGetQueryObjecti64vEXT( GLuint id, GLenum pname, GLint64 *v );
+void glGetQueryObjectui64vEXT( GLuint id, GLenum pname, GLuint64 *v );
+void glTexStorage2DEXT( GLenum target, GLsizei levels, GLenum fmt, GLsizei w, GLsizei h );
+
 // Accepted but do nothing (see "Limitations" in README.md):
 void glBeginQuery( GLenum target, GLuint id );
 void glEndQuery( GLenum target );

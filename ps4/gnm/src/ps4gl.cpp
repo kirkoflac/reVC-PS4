@@ -17,6 +17,7 @@
 #include <orbis/VideoOut.h>
 #include <orbis/GnmDriver.h>
 #include <orbis/SystemService.h>
+#include <algorithm>
 #include <iterator>
 #include <map>
 #include <vector>
@@ -77,6 +78,7 @@ static uint32_t *s_dcb[2];								// буферы команд
 static const size_t DCB_BYTES = 4u << 20;
 static uint32_t *s_cmd;									// куда пишем команды текущего кадра
 static uint32_t *s_cmdStart;							// начало ещё не отправленной части кадра
+static volatile uint32_t *s_frameDone; // One end-of-pipe completion word per command/upload slot.
 static int s_back;										// какой кадр сейчас рисуем
 static int s_frame;
 static bool s_clearedBackThisFrame;
@@ -262,6 +264,9 @@ int ps4glInit( size_t videoPoolBytes )
 	sceVideoOutSetFlipRate( s_video, 0 );
 	ps4glLog( "ps4gl: started, video pool %llu MiB, display buffers registered: %d", (unsigned long long)( poolBytes >> 20 ), rr );
 	ps4glLog( "ps4gl: PS4 Pro mode: %s", ps4glIsProMode() ? "on" : "off" );
+	s_frameDone = (volatile uint32_t *)PoolAlloc( 256, 256 );
+	if ( !s_frameDone ) return 0;
+	s_frameDone[0] = s_frameDone[1] = 1;
 	s_back = 0; s_fbIdx = 0; s_flipsPending = 0;
 	DrawInit();
 	ApplySupersampling();
@@ -282,6 +287,14 @@ void ps4glSwapBuffers( void )
 	s_frameDrawsFb0 = 0;
 	// заготовка для показа: последние 64 слова — NOP с меткой PrepareFlip,
 	// без неё sceGnmSubmitAndFlipCommandBuffers возвращает ошибку
+	uint64_t label = (uintptr_t)&s_frameDone[s_back];
+	s_frameDone[s_back] = 0;
+	*s_cmd++ = Pkt3( 0x47, 5 );
+	*s_cmd++ = 0x28u | ( 5u << 8 );
+	*s_cmd++ = (uint32_t)label;
+	*s_cmd++ = (uint32_t)( label >> 32 ) | ( 1u << 29 );
+	*s_cmd++ = 1;
+	*s_cmd++ = 0;
 	s_cmd[0] = 0xC03E1000u;
 	s_cmd[1] = 0x68750777u;
 	for ( int k = 2; k < 64; k++ ) s_cmd[k] = 0;
@@ -293,6 +306,7 @@ void ps4glSwapBuffers( void )
 	sceGnmSubmitDone();
 	if ( rs != 0 )
 	{
+		s_frameDone[s_back] = 1; // This submission was rejected.
 		static int s_said;
 		if ( s_said++ < 10 ) ps4glLog( "ps4gl: frame %d: submit failed: %x", s_frame, rs );
 	}
@@ -311,6 +325,7 @@ void ps4glSwapBuffers( void )
 	s_frame++;
 	s_frameNo = s_frame;
 	s_back ^= 1;
+	while ( !s_frameDone[s_back] ) sceKernelUsleep( 100 );
 	s_fbIdx = ( s_fbIdx + 1 ) % 3;
 	ApplySupersampling();
 	BeginFrameCommands();
@@ -329,21 +344,24 @@ struct Buffer { void *data; size_t size; int usedFrame; };
 static Buffer s_buffers[65536];
 static Buffer *FindBuffer( GLuint name ) { return name && name < 65536 ? &s_buffers[name] : NULL; }
 
-static void BufferRealloc( Buffer *b, size_t size, bool keepData )
+static bool BufferRealloc( Buffer *b, size_t size, bool keepData )
 {
 	void *nd = GpuAlloc( size ? size : 4, 256 );
-	if ( keepData && b->data && nd ) memcpy( nd, b->data, size < b->size ? size : b->size );
-	if ( b->data ) GpuFreeLater( b->data, b->size );
+	if ( !nd ) return false;
+	if ( keepData && b->data ) memcpy( nd, b->data, size < b->size ? size : b->size );
+	if ( b->data ) GpuFreeLater( b->data, b->size ? b->size : 4 );
 	b->data = nd;
 	b->size = size;
 	b->usedFrame = -1;
+	return true;
 }
 
 // перед записью на CPU: если буфер уже в рисовании этого кадра — работаем с копией
-static void BufferBeforeWrite( Buffer *b )
+static bool BufferBeforeWrite( Buffer *b )
 {
 	if ( b->data && b->usedFrame >= 0 && b->usedFrame >= s_frameNo - 1 )
-		BufferRealloc( b, b->size, true );
+		return BufferRealloc( b, b->size, true );
+	return true;
 }
 static GLuint s_boundBuffer[8];
 static bool BufferTargetOk( GLenum target )
@@ -376,8 +394,8 @@ static bool s_fbChanged = true;	// цель сменилась: перед сл�
 								// рваные полосы bloom: уменьшенная картинка из кэша цвета не дошла до памяти)
 static GLfloat s_clearColor[4];
 static GLint s_viewport[4] = { 0, 0, SCREEN_W, SCREEN_H };
-static GLboolean s_enabled[64];
-static int CapSlot( GLenum cap ) { return (int)( cap & 63 ); }
+static GLboolean s_enabled[65536];
+static int CapSlot( GLenum cap ) { return (int)cap; }
 
 // =====================================================================
 // Шейдеры и программы: .sb из tools/shadersbC.py (разбор как в tools/sbformat.py)
@@ -680,7 +698,7 @@ static size_t s_uploadOff;
 static void *Upload( const void *src, size_t bytes, size_t align = 256 )
 {
 	size_t o = ( s_uploadOff + align - 1 ) & ~( align - 1 );
-	if ( o + bytes > UPLOAD_BYTES )
+	if ( o > UPLOAD_BYTES || bytes > UPLOAD_BYTES - o )
 	{
 		static int s_said;
 		if ( s_said++ < 5 ) ps4glLog( "ps4gl: per-frame upload memory is full" );
@@ -709,7 +727,8 @@ struct Texture
 	// «линейной выровненной» (shadPS4 ImageSizeLinearAligned): шаг уровня кратен 16
 	// пикселям, уровни подряд; уровень 0 — как раньше (шаг кратен 64, у степеней двойки
 	// >= 64 это одно и то же). Цепочка до 16x4 — у мелких уровней правила не проверены.
-	int levels = 1;
+	int levels = 1, sampleLevels = 1;
+	GLenum immutableFormat = 0, compressedFormat = 0;
 	uint32_t filled = 1;					// какие уровни уже загружены
 	size_t mipOff[16] = {};
 	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {};
@@ -729,7 +748,7 @@ static const uint32_t SEL_BGRA = 6u | ( 5u << 3 ) | ( 4u << 6 ) | ( 7u << 9 );
 static Texture *TexOf( GLuint t ) { auto it = s_textures.find( t ); return it == s_textures.end() ? NULL : it->second; }
 
 // выделить память под уровень 0 (под цель рендера — с запасом по 8 строк)
-static bool TexAlloc( Texture *t, int w, int h )
+static bool TexAlloc( Texture *t, int w, int h, int requested = 0 )
 {
 	int ew = ( w + t->block - 1 ) / t->block, eh = ( h + t->block - 1 ) / t->block;
 	int pitch = ( ew + 63 ) & ~63, rows = ( eh + 7 ) & ~7;
@@ -752,13 +771,32 @@ static bool TexAlloc( Texture *t, int w, int h )
 		}
 		if ( off > bytes ) bytes = off;
 	}
+	int sampleLevels = levels;
+	if ( requested )
+	{
+		// Keep smaller/NPOT levels addressable for uploads even when the
+		// linear texture descriptor cannot expose them for sampling.
+		for ( int l = levels; l < requested; l++ )
+		{
+			mipW[l] = std::max( 1, w >> l ); mipH[l] = std::max( 1, h >> l );
+			mipPitch[l] = ( mipW[l] + 63 ) & ~63;
+			bytes = ( bytes + 255 ) & ~(size_t)255;
+			mipOff[l] = bytes;
+			bytes += (size_t)mipPitch[l] * (( mipH[l] + 7 ) & ~7) * t->bpe;
+		}
+		levels = requested;
+		sampleLevels = std::min( levels, sampleLevels );
+	}
+	t->sampleLevels = sampleLevels;
 	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels;
 	if ( !same )
 	{
+		void *mem = GpuAlloc( bytes ? bytes : 256, 0x10000 );
+		if ( !mem ) return false;
 		if ( t->mem ) GpuFreeLater( t->mem, t->bytes );
-		t->mem = GpuAlloc( bytes, 0x10000 );
-		t->bytes = bytes;
-		if ( t->mem ) memset( t->mem, 0, bytes );
+		t->mem = mem;
+		t->bytes = bytes ? bytes : 256;
+		memset( t->mem, 0, bytes );
 		t->filled = 1;
 	}
 	t->w = w; t->h = h; t->pitch = pitch; t->rows = rows; t->levels = levels;
@@ -770,7 +808,7 @@ static bool TexAlloc( Texture *t, int w, int h )
 static int TexLastLevel( const Texture *t )
 {
 	int last = 0;
-	while ( last + 1 < t->levels && ( t->filled >> ( last + 1 ) & 1 ) ) last++;
+	while ( last + 1 < t->sampleLevels && ( t->filled >> ( last + 1 ) & 1 ) ) last++;
 	return last;
 }
 
@@ -908,9 +946,15 @@ static const uint8_t *UnpackSource( const void *pixels )
 static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLenum type, const void *pixels, int level = 0 )
 {
 	const uint8_t *src = UnpackSource( pixels );
-	if ( !src || !t->mem || level < 0 || level >= t->levels ) return;
+	if ( !src || !t->mem || level < 0 || level >= t->levels || w <= 0 || h <= 0 ) return;
 	int sbpp = SrcBytesPerPixel( fmt, type, t );
 	size_t srow = ( (size_t)w * sbpp + s_unpackAlign - 1 ) / s_unpackAlign * s_unpackAlign;
+	if ( s_boundBuffer[3] )
+	{
+		Buffer *b = FindBuffer( s_boundBuffer[3] );
+		size_t off = (uintptr_t)pixels, need = (size_t)(h-1) * srow + (size_t)w * sbpp;
+		if ( off > b->size || need > b->size - off ) { GlError( GL_INVALID_OPERATION ); return; }
+	}
 	uint8_t *base = (uint8_t *)t->mem + t->mipOff[level];
 	int pitch = t->mipPitch[level], maxRows = level ? t->mipH[level] : t->rows, maxW = level ? t->mipW[level] : t->pitch;
 	if ( x0 + w > maxW ) w = maxW - x0;
@@ -1119,19 +1163,20 @@ static void EmitTargetState( const Target &t, bool useGlState )
 }
 
 // V# для атрибута по glVertexAttribPointer
-static void VSharpAttrib( uint32_t *d, const Attrib &a )
+struct CurrentAttrib { GLfloat v[4] = { 0, 0, 0, 1 }; };
+static CurrentAttrib s_currentAttrib[16];
+
+static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last )
 {
-	static float *s_zero;
-	Buffer *b = a.enabled ? FindBuffer( a.buffer ) : NULL;
-	if ( !b || !b->data )
+	const Attrib &a = s_attr[loc];
+	if ( !a.enabled )
 	{
-		if ( !s_zero ) { s_zero = (float *)GpuAlloc( 256, 256 ); s_zero[0] = s_zero[1] = s_zero[2] = 0; s_zero[3] = 1; }
-		uint64_t za = (uint64_t)(uintptr_t)s_zero;
+		uint64_t za = (uintptr_t)Upload( s_currentAttrib[loc].v, 16, 16 );
+		if ( !za ) return false;
 		d[0] = (uint32_t)za; d[1] = (uint32_t)( za >> 32 & 0xFFFF ); d[2] = 16;
 		d[3] = SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 );
-		return;
+		return true;
 	}
-	b->usedFrame = s_frameNo;
 	int size = a.size;
 	bool bgra = size == 0x80E1;
 	if ( bgra ) size = 4;
@@ -1147,12 +1192,39 @@ static void VSharpAttrib( uint32_t *d, const Attrib &a )
 	default: break;
 	}
 	uint32_t elem = comp * ( size == 3 && comp < 4 ? 4 : size );
-	uint32_t stride = a.stride ? (uint32_t)a.stride : elem;
-	uint64_t va = (uint64_t)(uintptr_t)b->data + a.offset;
-	// число целых вершин: последняя помещается, если после смещения хватает места на один элемент.
-	uint32_t recs = 0;
-	if ( a.offset + elem <= b->size )
-		recs = stride ? (uint32_t)( ( b->size - a.offset - elem ) / stride + 1 ) : (uint32_t)( b->size - a.offset );
+	uint32_t width = comp * size;
+	uint32_t stride = a.stride ? (uint32_t)a.stride : width;
+	uint64_t va;
+	uint32_t recs;
+	if ( a.buffer )
+	{
+		Buffer *b = FindBuffer( a.buffer );
+		if ( !b || !b->data || a.offset > b->size ) { GlError( GL_INVALID_OPERATION ); return false; }
+		b->usedFrame = s_frameNo;
+		size_t skip = (size_t)first * stride;
+		if ( skip > b->size - a.offset ) { GlError( GL_INVALID_OPERATION ); return false; }
+		va = (uintptr_t)b->data + a.offset + skip;
+		size_t bytes = b->size - a.offset - skip;
+		recs = bytes < width ? 0 : (bytes - width) / stride + 1;
+	}
+	else
+	{
+		if ( !a.offset ) { GlError( GL_INVALID_OPERATION ); return false; }
+		recs = last - first + 1;
+		uint8_t *copy = (uint8_t *)Upload( NULL, (size_t)recs * elem, 16 );
+		if ( !copy ) return false;
+		const uint8_t *src = (const uint8_t *)a.offset + (size_t)first * stride;
+		if ( stride == elem && width == elem ) memcpy( copy, src, (size_t)recs * elem );
+		else
+		{
+			// GCN fetches four lanes for packed byte/short triples.
+			// The descriptor supplies the last lane, so copy only the GL lanes.
+			for ( uint32_t k = 0; k < recs; k++ )
+				memcpy( copy + (size_t)k * elem, src + (size_t)k * stride, width );
+		}
+		va = (uintptr_t)copy;
+		stride = elem;
+	}
 	uint32_t sel;
 	if ( bgra ) sel = SEL_BGRA;
 	else if ( size >= 4 ) sel = SEL_RGBA;
@@ -1163,6 +1235,7 @@ static void VSharpAttrib( uint32_t *d, const Attrib &a )
 	d[1] = (uint32_t)( va >> 32 & 0xFFFF ) | ( stride << 16 );
 	d[2] = recs;
 	d[3] = sel | ( nfmt << 12 ) | ( dfmt << 15 );
+	return true;
 }
 
 static void *s_fetchCode[17], *s_fetchCodeI[2][17];
@@ -1256,6 +1329,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	if ( !GetTarget( s_drawFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
 	if ( !CmdRoom( 600 ) ) return;
 	GLuint ibName = s_boundBuffer[1];
+	bool stagedIndices = false;
 	if ( indexed && itype == GL_UNSIGNED_BYTE )
 	{
 		// байтовых индексов загрузчик не читает: расширяем до 16 бит в данных кадра
@@ -1264,12 +1338,12 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 		{
 			Buffer *ib = FindBuffer( ibName );
 			uintptr_t off = (uintptr_t)indices;
-			src = ib && ib->data && off + (size_t)count <= ib->size ? (const uint8_t *)ib->data + off : NULL;
+			src = ib && ib->data && off <= ib->size && (size_t)count <= ib->size - off ? (const uint8_t *)ib->data + off : NULL;
 		}
 		uint16_t *wide = src ? (uint16_t *)Upload( NULL, (size_t)count * 2, 16 ) : NULL;
 		if ( !wide ) return;
 		for ( GLsizei k = 0; k < count; k++ ) wide[k] = src[k];
-		indices = wide; ibName = 0; itype = GL_UNSIGNED_SHORT;
+		indices = wide; stagedIndices = true; ibName = 0; itype = GL_UNSIGNED_SHORT;
 	}
 	// то, что нарисовали в прошлую цель, могло остаться в кэше цвета: если читать её
 	// как текстуру сразу, получаются рваные полосы
@@ -1298,16 +1372,10 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	{
 		Buffer *ib = FindBuffer( ibName );
 		uintptr_t off = (uintptr_t)indices;
-		indexSrc = ib && ib->data && off + (size_t)count * isz <= ib->size ? (const uint8_t *)ib->data + off : NULL;
+		indexSrc = ib && ib->data && off <= ib->size && (size_t)count * isz <= ib->size - off ? (const uint8_t *)ib->data + off : NULL;
 		if ( indexSrc ) ib->usedFrame = s_frameNo;
 	}
 	if ( indexed && !indexSrc ) { GlError( GL_INVALID_OPERATION ); return; }
-	if ( emu )
-	{
-		emuBytes = (uint32_t)count * isz;
-		emuIa = ibName ? (uint64_t)(uintptr_t)indexSrc : (uint64_t)(uintptr_t)Upload( indexSrc, emuBytes, 16 );
-		if ( !emuIa ) return;
-	}
 	int seqFirst = -1;			// без атрибутов: индексы должны идти подряд, тогда рисуем без них
 	if ( indexed && !emu )
 	{
@@ -1327,28 +1395,57 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	if ( p->nAttribs > 0 )
 	{
 		uint32_t tab[17 * 4];
-		for ( int k = 0; k < p->nAttribs; k++ ) VSharpAttrib( tab + 4 * k, s_attr[p->vsAttribLoc[k] & 15] );
+		uint32_t lo = first, hi = lo + (uint32_t)count - 1;
+		bool client = false;
+		for ( int k = 0; k < p->nAttribs; k++ )
+		{
+			const Attrib &a = s_attr[p->vsAttribLoc[k] & 15];
+			client |= a.enabled && !a.buffer;
+		}
+		if ( indexed && ( client || baseVertex < 0 ) )
+		{
+			lo = UINT32_MAX; hi = 0;
+			for ( int k = 0; k < count; k++ )
+			{
+				uint32_t id = idx32 ? ((const uint32_t *)indexSrc)[k] : ((const uint16_t *)indexSrc)[k];
+				int64_t vertex = (int64_t)id + baseVertex;
+				if ( vertex < 0 || vertex >= UINT32_MAX ) { GlError( GL_INVALID_OPERATION ); return; }
+				if ( vertex < lo ) lo = vertex;
+				if ( vertex > hi ) hi = vertex;
+			}
+		}
+		else if ( indexed ) lo = (uint32_t)baseVertex;
+		if ( !indexed && !client ) lo = 0;
+		if ( !indexed && client ) first = 0;
+		for ( int k = 0; k < p->nAttribs; k++ )
+			if ( !VSharpAttrib( tab + 4 * k, p->vsAttribLoc[k] & 15, lo, hi ) ) return;
 		int n = p->nAttribs;
 		if ( emu )
 		{
-			// базовая вершина — сдвигом начала V# атрибутов
-			for ( int k = 0; k < n && baseVertex > 0; k++ )
+			if ( (size_t)count * isz > UINT32_MAX ) { GlError( GL_OUT_OF_MEMORY ); return; }
+			emuBytes = (uint32_t)count * isz;
+			uint32_t bias = lo - (uint32_t)baseVertex;
+			if ( bias )
 			{
-				uint32_t *d = tab + 4 * k;
-				uint32_t stride = d[1] >> 16;
-				if ( !stride ) continue;
-				uint64_t base = ( d[0] | (uint64_t)( d[1] & 0xFFFF ) << 32 ) + (uint64_t)baseVertex * stride;
-				d[0] = (uint32_t)base; d[1] = (uint32_t)( base >> 32 & 0xFFFF ) | ( stride << 16 );
-				d[2] = d[2] > (uint32_t)baseVertex ? d[2] - (uint32_t)baseVertex : 0;
+				void *rebased = Upload( NULL, emuBytes, 16 );
+				if ( !rebased ) return;
+				for ( int k = 0; k < count; k++ )
+					if ( idx32 ) ((uint32_t *)rebased)[k] = ((const uint32_t *)indexSrc)[k] - bias;
+					else ((uint16_t *)rebased)[k] = ((const uint16_t *)indexSrc)[k] - bias;
+				emuIa = (uintptr_t)rebased;
 			}
+			else emuIa = ibName || stagedIndices ? (uintptr_t)indexSrc : (uintptr_t)Upload( indexSrc, emuBytes, 16 );
+			if ( !emuIa ) return;
 			uint32_t *d = tab + 4 * n;									// V# буфера индексов
 			d[0] = (uint32_t)emuIa; d[1] = (uint32_t)( emuIa >> 32 & 0xFFFF );
 			d[2] = emuBytes; d[3] = SEL_RGBA | ( 4u << 12 ) | ( 4u << 15 );	// 32 бита, UINT (для ushort/dword без формата)
 			n++;
 		}
 		vtab = Upload( tab, 16 * n, 16 );
+		if ( !vtab ) return;
 	}
 	void *vcb = Upload( p->vsCB.data(), p->vsCB.size() );
+	if ( !vcb && !p->vsCB.empty() ) return;
 	FillSlots( vs, vsud, NULL, vcb, (int)p->vsCB.size(), emu ? FetchCodeIdx( p->nAttribs, idx32 ) : FetchCode( p->nAttribs ), vtab, p );
 	uint64_t a = (uint64_t)(uintptr_t)vs->code;
 	const uint32_t vsr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), vs->hdr[4], vs->hdr[5] };
@@ -1357,8 +1454,10 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	// PS: текстуры, сэмплеры, константы (часть — в расширенной таблице)
 	uint32_t psud[16] = {};
 	uint8_t *ext = (uint8_t *)Upload( NULL, 1024 );				// до 16 текстур: константы с 720 байт
-	if ( ext ) memset( ext, 0, 1024 );
+	if ( !ext ) return;
+	memset( ext, 0, 1024 );
 	void *pcb = Upload( p->psCB.data(), p->psCB.size() );
+	if ( !pcb && !p->psCB.empty() ) return;
 	FillSlots( ps, psud, ext, pcb, (int)p->psCB.size(), NULL, NULL, p );
 	a = (uint64_t)(uintptr_t)ps->code;
 	const uint32_t psr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), ps->hdr[4], ps->hdr[5] };
@@ -1502,6 +1601,7 @@ static void *GpuCopy( const void *code, size_t bytes )
 
 static void DrawInit()
 {
+	s_enabled[GL_DITHER] = GL_TRUE;
 	for ( int i = 0; i < 2; i++ ) s_upload[i] = (uint8_t *)GpuAlloc( UPLOAD_BYTES, 0x10000 );
 	s_blitVs = GpuCopy( g_blitVs, sizeof( g_blitVs ) );
 	s_blitPs = GpuCopy( g_blitPs, sizeof( g_blitPs ) );
@@ -1549,6 +1649,64 @@ void glAttachShader( GLuint prog, GLuint sh )
 		if ( !s_programs.count( prog ) || !s_shaders.count( sh ) ) return;
 	( s_shaders[sh]->type == GL_VERTEX_SHADER ? s_programs[prog]->vs : s_programs[prog]->ps ) = sh;
 }
+// Timer entry points are available to direct callers. There is no GPU clock result.
+static std::map<GLuint, GLenum> s_queries;
+static GLuint s_elapsedQuery;
+void glGenQueriesEXT( GLsizei n, GLuint *ids )
+{
+	if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	for ( int i = 0; i < n; i++ ) { ids[i] = NewName(); s_queries[ids[i]] = 0; }
+}
+GLboolean glIsQueryEXT( GLuint id )
+{
+	auto it = s_queries.find( id );
+	return it != s_queries.end() && it->second != 0;
+}
+void glDeleteQueriesEXT( GLsizei n, const GLuint *ids )
+{
+	if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	for ( int i = 0; i < n; i++ )
+	{
+		if ( s_elapsedQuery == ids[i] ) s_elapsedQuery = 0;
+		s_queries.erase( ids[i] );
+	}
+}
+static bool SetQueryTarget( GLuint id, GLenum target )
+{
+	auto it = s_queries.find( id );
+	if ( it == s_queries.end() || ( it->second && it->second != target ) )
+		{ GlError( GL_INVALID_OPERATION ); return false; }
+	it->second = target;
+	return true;
+}
+void glBeginQueryEXT( GLenum target, GLuint id )
+{
+	if ( target != 0x88BF ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( s_elapsedQuery ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( SetQueryTarget( id, target ) ) s_elapsedQuery = id;
+}
+void glEndQueryEXT( GLenum target )
+{
+	if ( target != 0x88BF ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( !s_elapsedQuery ) GlError( GL_INVALID_OPERATION );
+	s_elapsedQuery = 0;
+}
+void glQueryCounterEXT( GLuint id, GLenum target )
+{
+	if ( target != 0x8E28 ) { GlError( GL_INVALID_ENUM ); return; }
+	SetQueryTarget( id, target );
+}
+static GLuint QueryResult( GLuint id, GLenum pname )
+{
+	if ( !glIsQueryEXT( id ) || id == s_elapsedQuery ) { GlError( GL_INVALID_OPERATION ); return 0; }
+	if ( pname == 0x8867 ) return GL_TRUE; // QUERY_RESULT_AVAILABLE
+	if ( pname != 0x8866 ) GlError( GL_INVALID_ENUM );
+	return 0;
+}
+void glGetQueryObjectivEXT( GLuint id, GLenum pname, GLint *v ) { *v = QueryResult( id, pname ); }
+void glGetQueryObjectuivEXT( GLuint id, GLenum pname, GLuint *v ) { *v = QueryResult( id, pname ); }
+void glGetQueryObjecti64vEXT( GLuint id, GLenum pname, GLint64 *v ) { *v = QueryResult( id, pname ); }
+void glGetQueryObjectui64vEXT( GLuint id, GLenum pname, GLuint64 *v ) { *v = QueryResult( id, pname ); }
 void glBeginQuery( GLenum, GLuint ) { }
 void glBindAttribLocation( GLuint prog, GLuint index, const GLchar *name )
 {
@@ -1603,7 +1761,7 @@ void glBufferData( GLenum target, GLsizeiptr size, const void *data, GLenum )
 	Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
 	if ( !b ) { GlError( GL_INVALID_OPERATION ); return; }
 	// всегда новая память: так делает и настоящий драйвер («осиротить» старую)
-	BufferRealloc( b, (size_t)size, false );
+	if ( !BufferRealloc( b, (size_t)size, false ) ) return;
 	if ( data && b->data ) memcpy( b->data, data, size );
 }
 void glBufferSubData( GLenum target, GLintptr off, GLsizeiptr size, const void *data )
@@ -1611,9 +1769,9 @@ void glBufferSubData( GLenum target, GLintptr off, GLsizeiptr size, const void *
 	if ( !BufferTargetOk( target ) ) { GlError( GL_INVALID_ENUM ); return; }
 	Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
 	if ( !b || !b->data ) { GlError( GL_INVALID_OPERATION ); return; }
-	if ( off < 0 || size < 0 || (size_t)( off + size ) > b->size ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( off < 0 || size < 0 || (size_t)off > b->size || (size_t)size > b->size - (size_t)off ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( !data ) return;
-	BufferBeforeWrite( b );
+	if ( !BufferBeforeWrite( b ) ) return;
 	if ( b->data ) memcpy( (char *)b->data + off, data, size );
 }
 GLenum glCheckFramebufferStatus( GLenum ) { return GL_FRAMEBUFFER_COMPLETE; }
@@ -1704,7 +1862,7 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 		for ( int yy = 0; yy < 4; yy++ )
 		{
 			int y = y0 + by * 4 + yy;
-			if ( y >= dH ) break;
+			if ( by * 4 + yy >= h || y >= dH ) break;
 			int cw = w;
 			if ( x0 + cw > dW ) cw = dW - x0;
 			if ( cw <= 0 ) break;
@@ -1715,6 +1873,7 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 void glCompressedTexImage2D( GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size, const void *data )
 {
 		Texture *t = BoundTex( target );
+	if ( t && t->immutableFormat ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( t && level > 0 )
 	{
 		if ( t->mem && level < t->levels && w == t->mipW[level] && h == t->mipH[level] && t->bpe == 4 )
@@ -1725,11 +1884,119 @@ void glCompressedTexImage2D( GLenum target, GLint level, GLenum ifmt, GLsizei w,
 		return;
 	}
 	if ( !t || level != 0 ) return;
+	t->compressedFormat = ifmt;
 	TexChooseFormat( t, ( ifmt >= 0x8C4C && ifmt <= 0x8C4F ) ? 0x8C43 : GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE );
+	if ( ifmt == 0x83F0 || ifmt == 0x8C4C ) t->sel = (SEL_RGBA & 0x1FF) | (1u << 9);
 	if ( !TexAlloc( t, w, h ) ) return;
 	const uint8_t *src = UnpackSource( data );
 	if ( !src ) return;
 	DecodeInto( t, CompressedKind( ifmt ), 0, 0, w, h, src, (size_t)size );
+}
+static bool DxtFormat( GLenum fmt )
+{
+	return ( fmt >= 0x83F0 && fmt <= 0x83F3 ) || ( fmt >= 0x8C4C && fmt <= 0x8C4F );
+}
+void glTexStorage2DEXT( GLenum target, GLsizei levels, GLenum fmt, GLsizei w, GLsizei h )
+{
+	if ( target != GL_TEXTURE_2D ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( w < 1 || h < 1 || w > 8192 || h > 8192 || levels < 1 || levels > 14 ||
+	     ( std::max( w, h ) >> (levels - 1) ) == 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	Texture *t = BoundTex( target );
+	if ( !t || t->immutableFormat ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( fmt != 0x8051 && fmt != 0x8058 && !DxtFormat( fmt ) ) { GlError( GL_INVALID_ENUM ); return; }
+	Texture storage = *t;
+	TexChooseFormat( &storage, fmt >= 0x8C4C && fmt <= 0x8C4F ? 0x8C43 : fmt, GL_RGBA, GL_UNSIGNED_BYTE );
+	if ( !TexAlloc( &storage, w, h, levels ) ) return;
+	storage.immutableFormat = fmt;
+	storage.compressedFormat = DxtFormat( fmt ) ? fmt : 0;
+	if ( fmt == 0x8051 || fmt == 0x83F0 || fmt == 0x8C4C ) storage.sel = (SEL_RGBA & 0x1FF) | (1u << 9);
+	storage.filled = (1u << levels) - 1;
+	*t = storage;
+}
+
+void glCompressedTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
+                                GLenum fmt, GLsizei size, const void *data )
+{
+	Texture *t = BoundTex( target );
+	if ( target != GL_TEXTURE_2D || !DxtFormat( fmt ) ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( !t || !t->mem || t->compressedFormat != fmt ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( level < 0 || level >= t->levels || x < 0 || y < 0 || w < 0 || h < 0 ||
+	     x > t->mipW[level] - w || y > t->mipH[level] - h ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( (x & 3) || (y & 3) || ((w & 3) && x + w != t->mipW[level]) ||
+	     ((h & 3) && y + h != t->mipH[level]) ) { GlError( GL_INVALID_OPERATION ); return; }
+	int kind = CompressedKind( fmt );
+	if ( size != ((w+3)/4) * ((h+3)/4) * (kind == 1 ? 8 : 16) ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( s_boundBuffer[3] )
+	{
+		Buffer *b = FindBuffer( s_boundBuffer[3] );
+		if ( !b || (uintptr_t)data > b->size || (size_t)size > b->size - (uintptr_t)data )
+			{ GlError( GL_INVALID_OPERATION ); return; }
+	}
+	const uint8_t *src = UnpackSource( data );
+	if ( !src || !w || !h ) return;
+	DecodeInto( t, kind, x, y, w, h, src, size, level );
+	t->filled |= 1u << level;
+}
+
+void glCopyTexSubImage2D( GLenum target, GLint level, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h )
+{
+	Texture *tex = BoundTex( target );
+	if ( target != GL_TEXTURE_2D ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( !tex || !tex->mem || tex->depth || tex->compressedFormat ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( level < 0 || level >= tex->levels || dx < 0 || dy < 0 || w < 0 || h < 0 ||
+	     dx > tex->mipW[level] - w || dy > tex->mipH[level] - h ) { GlError( GL_INVALID_VALUE ); return; }
+	Target read, dst;
+	if ( !GetTarget( s_readFbo, read ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
+	if ( !w || !h || !CmdRoom( 600 ) ) return;
+	Texture src;
+	if ( s_readFbo )
+	{
+		const Fbo &fb = s_fbos[s_readFbo];
+		src = *( fb.colorRb ? s_rbs[fb.color] : TexOf( fb.color ) );
+	}
+	else
+	{
+		src.mem = read.color; src.w = read.w; src.h = read.h; src.pitch = read.pitch;
+		src.sel = ((read.swap ? SEL_BGRA : SEL_RGBA) & 0x1FF) | (1u << 9);
+	}
+	dst.color = (uint8_t *)tex->mem + tex->mipOff[level];
+	dst.w = tex->mipW[level]; dst.h = tex->mipH[level]; dst.pitch = tex->mipPitch[level];
+	dst.rows = level ? dst.h : tex->rows;
+	if ( dst.pitch * dst.rows < 64 ) dst.rows = 64 / dst.pitch;
+	dst.cbFormat = tex->cbFormat; dst.cbNumber = tex->cbNumber; dst.swap = tex->bgra;
+	int scale = read.scale;
+	// Clip before scaling so even extreme out-of-bounds source coordinates are safe.
+	int x0 = std::max( 0, x ), y0 = std::max( 0, y );
+	int x1 = std::min<int64_t>( read.w / scale, (int64_t)x + w );
+	int y1 = std::min<int64_t>( read.h / scale, (int64_t)y + h );
+	if ( x1 <= x0 || y1 <= y0 ) return;
+	dx += x0 - x; dy += y0 - y;
+	BlitTexture( &src, dst, x0 * scale, read.flipY ? read.h - y0 * scale : y0 * scale,
+	             x1 * scale, read.flipY ? read.h - y1 * scale : y1 * scale,
+	             dx, dy, dx + x1 - x0, dy + y1 - y0, scale > 1 ? GL_LINEAR : GL_NEAREST );
+	tex->filled |= 1u << level;
+}
+void glCopyTexImage2D( GLenum target, GLint level, GLenum fmt, GLint x, GLint y, GLsizei w, GLsizei h, GLint border )
+{
+	Texture *t = BoundTex( target );
+	if ( target != GL_TEXTURE_2D || (fmt != GL_RGB && fmt != GL_RGBA && fmt != GL_ALPHA &&
+	     fmt != GL_LUMINANCE && fmt != GL_LUMINANCE_ALPHA) ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( border || level < 0 || level >= 14 || w < 0 || h < 0 || w > (8192 >> level) || h > (8192 >> level) )
+		{ GlError( GL_INVALID_VALUE ); return; }
+	if ( !t || t->immutableFormat ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( !level )
+	{
+		TexChooseFormat( t, fmt, GL_RGBA, GL_UNSIGNED_BYTE );
+		t->compressedFormat = 0;
+		if ( !w || !h ) { t->w = t->mipW[0] = w; t->h = t->mipH[0] = h; return; }
+		if ( !TexAlloc( t, w, h ) ) return;
+		if ( fmt == GL_RGB ) t->sel = (SEL_RGBA & 0x1FF) | (1u << 9);
+		else if ( fmt == GL_ALPHA ) t->sel = 7u << 9;
+		else if ( fmt != GL_RGBA ) t->sel = 4u | (4u << 3) | (4u << 6) | ((fmt == GL_LUMINANCE ? 1u : 7u) << 9);
+	}
+	else if ( level >= t->levels || w != t->mipW[level] || h != t->mipH[level] )
+		{ GlError( GL_INVALID_OPERATION ); return; }
+	glCopyTexSubImage2D( target, level, 0, 0, x, y, w, h );
 }
 void glCompressedTexImage3D( GLenum, GLint, GLenum, GLsizei, GLsizei, GLsizei, GLint, GLsizei, const void * ) { }
 void glCopyBufferSubData( GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr size )
@@ -1737,7 +2004,7 @@ void glCopyBufferSubData( GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsize
 	Buffer *r = FindBuffer( s_boundBuffer[BufferSlot( rt )] ), *w = FindBuffer( s_boundBuffer[BufferSlot( wt )] );
 	if ( r && w && r->data && w->data && (size_t)( ro + size ) <= r->size && (size_t)( wo + size ) <= w->size )
 	{
-		BufferBeforeWrite( w );
+		if ( !BufferBeforeWrite( w ) ) return;
 		if ( w->data ) memmove( (char *)w->data + wo, (char *)r->data + ro, size );
 	}
 }
@@ -1760,11 +2027,11 @@ void glDeleteBuffers( GLsizei n, const GLuint *ids )
 	for ( GLsizei i = 0; i < n; i++ )
 	{
 		Buffer *b = FindBuffer( ids[i] );
-		if ( b && b->data ) { GpuFreeLater( b->data, b->size ); b->data = NULL; b->size = 0; }
+		if ( b && b->data ) { GpuFreeLater( b->data, b->size ? b->size : 4 ); b->data = NULL; b->size = 0; }
 		if ( !ids[i] ) continue;
 		// удалённый буфер отвязывается от текущих привязок и от текущего VAO
 		for ( GLuint &bound : s_boundBuffer ) if ( bound == ids[i] ) bound = 0;
-		for ( Attrib &a : s_attr ) if ( a.buffer == ids[i] ) a.buffer = 0;
+		for ( Attrib &a : s_attr ) if ( a.buffer == ids[i] ) { a.buffer = 0; a.offset = 0; }
 	}
 }
 void glDeleteFramebuffers( GLsizei n, const GLuint *ids ) { for ( GLsizei i = 0; i < n; i++ ) s_fbos.erase( ids[i] ); }
@@ -1825,7 +2092,7 @@ void glDepthFunc( GLenum f ) { s_depthFunc = f; }
 void glDepthMask( GLboolean m ) { s_depthMask = m; }
 void glDepthRangef( GLfloat n, GLfloat f ) { s_depthNear = n; s_depthFar = f; }
 void glDetachShader( GLuint, GLuint ) {}		// связь нужна программе и после glLinkProgram
-void glDisable( GLenum cap ) { if ( !CapOk( cap ) ) GlError( GL_INVALID_ENUM ); s_enabled[CapSlot( cap )] = GL_FALSE; }
+void glDisable( GLenum cap ) { if ( !CapOk( cap ) ) { GlError( GL_INVALID_ENUM ); return; } s_enabled[CapSlot( cap )] = GL_FALSE; }
 void glDisableVertexAttribArray( GLuint i ) { if ( i < 16 ) s_attr[i].enabled = false; else GlError( GL_INVALID_VALUE ); }
 void glDrawArrays( GLenum mode, GLint first, GLsizei count )
 {
@@ -1838,7 +2105,7 @@ void glDrawRangeElements( GLenum mode, GLuint, GLuint, GLsizei count, GLenum typ
 		DrawCommon( mode, count, true, type, idx, 0, 0 );
 	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
 }
-void glEnable( GLenum cap ) { if ( !CapOk( cap ) ) GlError( GL_INVALID_ENUM ); s_enabled[CapSlot( cap )] = GL_TRUE; }
+void glEnable( GLenum cap ) { if ( !CapOk( cap ) ) { GlError( GL_INVALID_ENUM ); return; } s_enabled[CapSlot( cap )] = GL_TRUE; }
 void glEnableVertexAttribArray( GLuint i ) { if ( i < 16 ) s_attr[i].enabled = true; else GlError( GL_INVALID_VALUE ); }
 void glEndQuery( GLenum ) {}
 GLsync glFenceSync( GLenum, GLbitfield ) { return (GLsync)(uintptr_t)1; }
@@ -1888,9 +2155,19 @@ void glGenVertexArrays( GLsizei n, GLuint *ids )
 	for ( GLsizei i = 0; i < n; i++ ) s_vaos[ids[i]];
 }
 void glGetIntegerv( GLenum pname, GLint *v );
-void glGetBooleanv( GLenum pname, GLboolean *v ) { GLint i = 0; glGetIntegerv( pname, &i ); if ( v ) *v = i ? GL_TRUE : GL_FALSE; }
+void glGetBooleanv( GLenum pname, GLboolean *v )
+{
+	GLint values[4] = {};
+	glGetIntegerv( pname, values );
+	for ( int i = 0; v && i < (pname == GL_VIEWPORT ? 4 : 1); i++ ) v[i] = values[i] != 0;
+}
 GLenum glGetError( void ) { GLenum e = s_glError; s_glError = GL_NO_ERROR; return e; }
-void glGetFloatv( GLenum pname, GLfloat *v ) { GLint i = 0; glGetIntegerv( pname, &i ); if ( v ) *v = (GLfloat)i; }
+void glGetFloatv( GLenum pname, GLfloat *v )
+{
+	GLint values[4] = {};
+	glGetIntegerv( pname, values );
+	for ( int i = 0; v && i < (pname == GL_VIEWPORT ? 4 : 1); i++ ) v[i] = (GLfloat)values[i];
+}
 void glGetFramebufferAttachmentParameteriv( GLenum, GLenum, GLenum, GLint *v ) { if ( v ) *v = 0; }
 void glGetIntegerv( GLenum pname, GLint *v )
 {
@@ -1908,12 +2185,15 @@ void glGetIntegerv( GLenum pname, GLint *v )
 	case GL_MAX_VARYING_VECTORS: *v = 16; return;
 	case GL_MAX_SAMPLES_: *v = 1; return;
 	case GL_MAX_DRAW_BUFFERS_: case GL_MAX_COLOR_ATTACHMENTS_: *v = 4; return;
-	case GL_MAJOR_VERSION_: *v = 3; return;
+	case GL_MAJOR_VERSION_: *v = 2; return;
 	case GL_MINOR_VERSION_: *v = 0; return;
 	case GL_FRAMEBUFFER_BINDING_: *v = (GLint)s_drawFbo; return;
 	case GL_VIEWPORT: memcpy( v, s_viewport, sizeof( s_viewport ) ); return;
 	case GL_NUM_EXTENSIONS_: *v = 0; return;
 	case 0x85B5: *v = (GLint)s_curVao; return;				// VERTEX_ARRAY_BINDING
+	case GL_ACTIVE_TEXTURE: *v = GL_TEXTURE0 + s_activeUnit; return;
+	case GL_TEXTURE_BINDING_2D: *v = s_bound2D[s_activeUnit]; return;
+	case GL_CURRENT_PROGRAM: *v = s_curProgram; return;
 	case GL_ARRAY_BUFFER_BINDING: *v = (GLint)s_boundBuffer[0]; return;
 	case GL_ELEMENT_ARRAY_BUFFER_BINDING: *v = (GLint)s_boundBuffer[1]; return;
 	case GL_PACK_ALIGNMENT: *v = s_packAlign; return;
@@ -1946,17 +2226,10 @@ const GLubyte *glGetString( GLenum name )
 	{
 	case GL_VENDOR: return (const GLubyte *)"PS4GL_GNM";
 	case GL_RENDERER: return (const GLubyte *)"PS4GL_GNM";
-	case GL_VERSION: return (const GLubyte *)"OpenGL ES 3.0 PS4GL_GNM";
-	case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"OpenGL ES GLSL ES 3.00";
+	case GL_VERSION: return (const GLubyte *)"OpenGL ES 2.0 PS4GL_GNM";
+	case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"OpenGL ES GLSL ES 1.00";
 	case GL_EXTENSIONS:
-		return (const GLubyte *)"GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_rg GL_OES_rgb8_rgba8 "
-		       "GL_OES_depth_texture GL_OES_depth32 GL_OES_fbo_render_mipmap GL_EXT_texture_format_BGRA8888 "
-		       "GL_EXT_read_format_bgra GL_OES_texture_float GL_OES_texture_half_float GL_EXT_color_buffer_half_float "
-		       "GL_OES_texture_float_linear GL_OES_texture_half_float_linear GL_OES_vertex_half_float GL_OES_element_index_uint "
-		       "GL_EXT_texture_compression_dxt1 GL_EXT_texture_compression_dxt3 GL_EXT_texture_compression_dxt5 "
-		       "GL_EXT_texture_compression_s3tc GL_EXT_texture_storage GL_OES_standard_derivatives GL_EXT_shader_texture_lod "
-		       "GL_OES_texture_stencil8 GL_EXT_color_buffer_float GL_EXT_draw_instanced GL_EXT_instanced_arrays "
-		       "GL_OES_vertex_array_object ";
+		return (const GLubyte *)"GL_OES_vertex_array_object GL_OES_element_index_uint GL_OES_rgb8_rgba8 GL_EXT_texture_compression_s3tc GL_EXT_texture_storage";
 	default: return (const GLubyte *)"";
 	}
 }
@@ -1974,7 +2247,7 @@ GLint glGetUniformLocation( GLuint prog, const GLchar *name )
 		if ( p->uniforms[i].name == base ) return (GLint)( i * 1024 + ( idx & 1023 ) );
 	return -1;
 }
-GLboolean glIsEnabled( GLenum cap ) { return s_enabled[CapSlot( cap )]; }
+GLboolean glIsEnabled( GLenum cap ) { if ( !CapOk( cap ) ) { GlError( GL_INVALID_ENUM ); return GL_FALSE; } return s_enabled[CapSlot( cap )]; }
 GLboolean glIsTexture( GLuint t ) { return t ? GL_TRUE : GL_FALSE; }
 GLboolean glIsVertexArray( GLuint id )
 {
@@ -1996,10 +2269,11 @@ void *glMapBufferRange( GLenum target, GLintptr off, GLsizeiptr len, GLbitfield 
 		Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
 	if ( b && b->data )
 	{
-		if ( access & 0x0008 )						// MAP_INVALIDATE_BUFFER_BIT: старое не нужно
-			BufferRealloc( b, b->size, false );
-		else if ( !( access & 0x0020 ) )			// без MAP_UNSYNCHRONIZED_BIT — бережём рисования кадра
-			BufferBeforeWrite( b );
+		if ( access & 0x0008 )
+		{
+			if ( !BufferRealloc( b, b->size, false ) ) return NULL;
+		}
+		else if ( !( access & 0x0020 ) && !BufferBeforeWrite( b ) ) return NULL;
 	}
 	if ( !b || !b->data || (size_t)( off + len ) > b->size )
 	{
@@ -2035,7 +2309,7 @@ void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty
 		Buffer *b = FindBuffer( s_boundBuffer[2] );
 		const size_t off = (uintptr_t)px, need = w && h ? row * ( h - 1 ) + (size_t)w * comps : 0;
 		if ( !b || !b->data || off + need > b->size ) { GlError( GL_INVALID_OPERATION ); return; }
-		BufferBeforeWrite( b );
+		if ( !BufferBeforeWrite( b ) ) return;
 		out = (uint8_t *)b->data + off;
 	}
 	if ( !out ) return;
@@ -2123,6 +2397,7 @@ void glTexImage2D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
 		if ( target != GL_TEXTURE_2D ) { GlError( GL_INVALID_ENUM ); return; }		// кубические текстуры пока не поддержаны
 	if ( level < 0 || w < 0 || h < 0 || w > 8192 || h > 8192 ) { GlError( GL_INVALID_VALUE ); return; }
 	Texture *t = BoundTex( target );
+	if ( t && t->immutableFormat ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( t && level > 0 )
 	{
 		if ( t->mem && level < t->levels && w == t->mipW[level] && h == t->mipH[level] && ( px || s_boundBuffer[3] ) )
@@ -2133,6 +2408,7 @@ void glTexImage2D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
 		return;
 	}
 	if ( !t || level != 0 ) return;	// кубы и 3D — позже
+	t->compressedFormat = 0;
 	TexChooseFormat( t, (GLenum)ifmt, fmt, type );
 	if ( !TexAlloc( t, w, h ) ) return;
 	if ( px || s_boundBuffer[3] ) TexUpload( t, 0, 0, w, h, fmt, type, px );
@@ -2149,7 +2425,9 @@ void glTexParameteri( GLenum target, GLenum p, GLint v )
 void glTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *px )
 {
 		Texture *t = BoundTex( target );
-	if ( !t || !t->mem || t->block != 1 || level < 0 || level >= t->levels ) return;
+	if ( !t || !t->mem || t->block != 1 ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( level < 0 || level >= t->levels || x < 0 || y < 0 || w < 0 || h < 0 ||
+	     x > t->mipW[level] - w || y > t->mipH[level] - h ) { GlError( GL_INVALID_VALUE ); return; }
 	TexUpload( t, x, y, w, h, fmt, type, px, level );
 	if ( level > 0 && x == 0 && y == 0 && w == t->mipW[level] && h == t->mipH[level] ) { t->filled |= 1u << level; }
 }
@@ -2163,6 +2441,48 @@ void glUseProgram( GLuint id )
 	if ( id && !s_programs[id]->linked ) { GlError( GL_INVALID_OPERATION ); return; }
 	s_curProgram = id;
 }
+void glGetVertexAttribiv( GLuint i, GLenum pname, GLint *v )
+{
+	if ( i >= 16 ) { GlError( GL_INVALID_VALUE ); return; }
+	const Attrib &a = s_attr[i];
+	switch ( pname )
+	{
+	case GL_VERTEX_ATTRIB_ARRAY_ENABLED: *v = a.enabled; break;
+	case GL_VERTEX_ATTRIB_ARRAY_SIZE: *v = a.size; break;
+	case GL_VERTEX_ATTRIB_ARRAY_STRIDE: *v = a.stride; break;
+	case GL_VERTEX_ATTRIB_ARRAY_TYPE: *v = a.type; break;
+	case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED: *v = a.norm; break;
+	case GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING: *v = a.buffer; break;
+	case GL_CURRENT_VERTEX_ATTRIB:
+		for ( int k = 0; k < 4; k++ ) v[k] = (GLint)__builtin_roundf( s_currentAttrib[i].v[k] );
+		break;
+	default: GlError( GL_INVALID_ENUM );
+	}
+}
+void glGetVertexAttribfv( GLuint i, GLenum pname, GLfloat *v )
+{
+	if ( i >= 16 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( pname == GL_CURRENT_VERTEX_ATTRIB ) memcpy( v, s_currentAttrib[i].v, sizeof( s_currentAttrib[i].v ) );
+	else { GLint value = 0; glGetVertexAttribiv( i, pname, &value ); *v = (GLfloat)value; }
+}
+void glGetVertexAttribPointerv( GLuint i, GLenum pname, void **v )
+{
+	if ( i >= 16 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( pname != GL_VERTEX_ATTRIB_ARRAY_POINTER ) { GlError( GL_INVALID_ENUM ); return; }
+	*v = (void *)s_attr[i].offset;
+}
+void glVertexAttrib4f( GLuint i, GLfloat x, GLfloat y, GLfloat z, GLfloat w )
+{
+	if ( i >= 16 ) { GlError( GL_INVALID_VALUE ); return; }
+	s_currentAttrib[i] = { { x, y, z, w } };
+}
+void glVertexAttrib1f( GLuint i, GLfloat x ) { glVertexAttrib4f( i, x, 0, 0, 1 ); }
+void glVertexAttrib1fv( GLuint i, const GLfloat *v ) { glVertexAttrib1f( i, v[0] ); }
+void glVertexAttrib2f( GLuint i, GLfloat x, GLfloat y ) { glVertexAttrib4f( i, x, y, 0, 1 ); }
+void glVertexAttrib2fv( GLuint i, const GLfloat *v ) { glVertexAttrib2f( i, v[0], v[1] ); }
+void glVertexAttrib3f( GLuint i, GLfloat x, GLfloat y, GLfloat z ) { glVertexAttrib4f( i, x, y, z, 1 ); }
+void glVertexAttrib3fv( GLuint i, const GLfloat *v ) { glVertexAttrib3f( i, v[0], v[1], v[2] ); }
+void glVertexAttrib4fv( GLuint i, const GLfloat *v ) { glVertexAttrib4f( i, v[0], v[1], v[2], v[3] ); }
 void glVertexAttribPointer( GLuint i, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void *ptr )
 {
 		if ( i >= 16 || stride < 0 || ( ( size < 1 || size > 4 ) && size != 0x80E1 ) ) { GlError( GL_INVALID_VALUE ); return; }
@@ -2248,7 +2568,7 @@ void glGenerateMipmap( GLenum target )
 {
 	Texture *t = BoundTex( target );
 	if ( !t || !t->mem || t->bpe != 4 || t->block != 1 ) return;
-	for ( int l = 1; l < t->levels; l++ )
+	for ( int l = 1; l < t->sampleLevels; l++ )
 	{
 		const uint8_t *src = (const uint8_t *)t->mem + t->mipOff[l - 1];
 		uint8_t *dst = (uint8_t *)t->mem + t->mipOff[l];
@@ -2278,6 +2598,31 @@ static const GlEntry s_glTable[] =
 {
 #define PS4GL_FN( name ) { #name, (void *)&name },
 #include "gen/ps4gl_functions.inc"
+PS4GL_FN( glGenQueriesEXT )
+PS4GL_FN( glIsQueryEXT )
+PS4GL_FN( glDeleteQueriesEXT )
+PS4GL_FN( glBeginQueryEXT )
+PS4GL_FN( glEndQueryEXT )
+PS4GL_FN( glQueryCounterEXT )
+PS4GL_FN( glGetQueryObjectivEXT )
+PS4GL_FN( glGetQueryObjectuivEXT )
+PS4GL_FN( glGetQueryObjecti64vEXT )
+PS4GL_FN( glGetQueryObjectui64vEXT )
+PS4GL_FN( glTexStorage2DEXT )
+PS4GL_FN( glCompressedTexSubImage2D )
+PS4GL_FN( glCopyTexSubImage2D )
+PS4GL_FN( glCopyTexImage2D )
+PS4GL_FN( glGetVertexAttribiv )
+PS4GL_FN( glGetVertexAttribfv )
+PS4GL_FN( glGetVertexAttribPointerv )
+PS4GL_FN( glVertexAttrib4f )
+PS4GL_FN( glVertexAttrib1f )
+PS4GL_FN( glVertexAttrib1fv )
+PS4GL_FN( glVertexAttrib2f )
+PS4GL_FN( glVertexAttrib2fv )
+PS4GL_FN( glVertexAttrib3f )
+PS4GL_FN( glVertexAttrib3fv )
+PS4GL_FN( glVertexAttrib4fv )
 #undef PS4GL_FN
 	{ NULL, NULL }
 };
