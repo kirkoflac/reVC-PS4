@@ -56,6 +56,19 @@ DriverLog(const char *line)
 extern "C" const uint64_t g_PS4FallbackWorld, g_PS4FallbackScreen, g_PS4FallbackFlat;
 static bool s_loadingFirstCore, s_coreLinked;
 
+extern "C" uint64_t sceKernelGetProcessTime(void);
+static const size_t s_videoPoolBytes = (size_t)1 << 30;
+static unsigned s_drawCalls, s_uploadCalls;
+
+extern "C" void
+PS4_GnmBoot(const char *label)
+{
+	static unsigned stage;
+	PS4_Log("[boot] stage %u %s", ++stage, label);
+	int fd = PS4_LogFd();
+	if(fd >= 0) fsync(fd);
+}
+
 static void LogMissingFunctions(void);
 
 extern "C" int
@@ -73,12 +86,14 @@ PS4GL_Init(int *width, int *height)
 		PS4_MemFree(&d, &f);
 		PS4_Log("[gl] PS4GL_GNM: free before ps4glInit: %zu MB direct (largest block), %zu MB flexible", d>>20, f>>20);
 	}
-	if(!ps4glInit(0)){
+	PS4_GnmBoot("enter ps4glInit");
+	if(!ps4glInit(s_videoPoolBytes)){
 		snprintf(s_glError, sizeof(s_glError),
 			"The GNM graphics driver (PS4GL_GNM) didn't start: no video output or not 1 GB of video memory. See " PS4_DATA_DIR "/revc.log.");
 		PS4_Log("[gl] %s", s_glError);
 		return 0;
 	}
+	PS4_GnmBoot("video output and GPU pool ready");
 	PS4_Log("[gl] GL_VENDOR %s", (const char*)glGetString(GL_VENDOR));
 	PS4_Log("[gl] GL_RENDERER %s", (const char*)glGetString(GL_RENDERER));
 	PS4_Log("[gl] GL_VERSION %s", (const char*)glGetString(GL_VERSION));
@@ -120,16 +135,25 @@ PS4GL_MakeCurrent(void)
 		struct End { uint64_t t0; uint64_t b; ~End(){ PS4_PerfGLEnd(slot, t0, b); } } end = { t0, (uint64_t)(bytes) }; \
 		return p_##name args; }
 
-TIMED(void, glTexImage2D, PS4_GL_TEXIMAGE, 0, (GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels), (target, level, internalformat, width, height, border, format, type, pixels))
-TIMED(void, glCompressedTexImage2D, PS4_GL_COMPTEXIMAGE, 0, (GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data), (target, level, internalformat, width, height, border, imageSize, data))
+// Direct platform calls and glad pointers enter the same wrapper exactly once.
+#define COUNTED(name, slot, counter, increment, params, args) \
+	extern "C" void __real_##name params; \
+	extern "C" void __wrap_##name params { \
+		counter += (increment); \
+		uint64_t start = PS4_PerfGLBegin(); \
+		__real_##name args; \
+		PS4_PerfGLEnd(slot, start, 0); }
+
+COUNTED(glTexImage2D, PS4_GL_TEXIMAGE, s_uploadCalls, pixels != NULL, (GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels), (target, level, internalformat, width, height, border, format, type, pixels))
+COUNTED(glCompressedTexImage2D, PS4_GL_COMPTEXIMAGE, s_uploadCalls, data != NULL, (GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data), (target, level, internalformat, width, height, border, imageSize, data))
 TIMED(void, glTexStorage2DEXT, PS4_GL_TEXSTORAGE, 0, (GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height), (target, levels, internalformat, width, height))
-TIMED(void, glTexSubImage2D, PS4_GL_TEXSUBIMAGE, 0, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels), (target, level, xoffset, yoffset, width, height, format, type, pixels))
-TIMED(void, glCompressedTexSubImage2D, PS4_GL_COMPTEXSUBIMAGE, 0, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data), (target, level, xoffset, yoffset, width, height, format, imageSize, data))
+COUNTED(glTexSubImage2D, PS4_GL_TEXSUBIMAGE, s_uploadCalls, pixels != NULL, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels), (target, level, xoffset, yoffset, width, height, format, type, pixels))
+COUNTED(glCompressedTexSubImage2D, PS4_GL_COMPTEXSUBIMAGE, s_uploadCalls, data != NULL, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data), (target, level, xoffset, yoffset, width, height, format, imageSize, data))
 TIMED(void, glGenerateMipmap, PS4_GL_GENMIPMAP, 0, (GLenum target), (target))
 TIMED(void, glBufferData, PS4_GL_BUFFERDATA, size, (GLenum target, GLsizeiptr size, const void *data, GLenum usage), (target, size, data, usage))
 TIMED(void, glBufferSubData, PS4_GL_BUFFERSUBDATA, size, (GLenum target, GLintptr offset, GLsizeiptr size, const void *data), (target, offset, size, data))
-TIMED(void, glDrawElements, PS4_GL_DRAWELEMENTS, 0, (GLenum mode, GLsizei count, GLenum type, const void *indices), (mode, count, type, indices))
-TIMED(void, glDrawArrays, PS4_GL_DRAWARRAYS, 0, (GLenum mode, GLint first, GLsizei count), (mode, first, count))
+COUNTED(glDrawElements, PS4_GL_DRAWELEMENTS, s_drawCalls, 1, (GLenum mode, GLsizei count, GLenum type, const void *indices), (mode, count, type, indices))
+COUNTED(glDrawArrays, PS4_GL_DRAWARRAYS, s_drawCalls, 1, (GLenum mode, GLint first, GLsizei count), (mode, first, count))
 TIMED(void, glCopyTexSubImage2D, PS4_GL_COPYTEXSUBIMAGE, 0, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height), (target, level, xoffset, yoffset, x, y, width, height))
 TIMED(void, glReadPixels, PS4_GL_READPIXELS, 0, (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels), (x, y, width, height, format, type, pixels))
 TIMED(void, glClear, PS4_GL_CLEAR, 0, (GLbitfield mask), (mask))
@@ -147,6 +171,7 @@ static void w_glLinkProgram(GLuint program)
 		GLint linked = 0;
 		glGetProgramiv(program, GL_LINK_STATUS, &linked);
 		s_coreLinked = linked != 0;
+		if(s_coreLinked) PS4_GnmBoot("first core program linked");
 		s_loadingFirstCore = false;
 	}
 	PS4_PerfGLEnd(PS4_GL_COMPILELINK, t0, 0);
@@ -155,11 +180,12 @@ static void w_glLinkProgram(GLuint program)
 extern "C" void __wrap_glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length);
 
 struct GlProc { const char *name; void **driver; void *wrapper; };
+#define DIRECT(name) { #name, NULL, (void*)&__wrap_##name }
 #define P(name) { #name, (void**)&p_##name, (void*)&w_##name }
 static GlProc s_timed[] = {
-	P(glTexImage2D), P(glCompressedTexImage2D), P(glTexStorage2DEXT), P(glTexSubImage2D),
-	P(glCompressedTexSubImage2D), P(glGenerateMipmap), P(glBufferData), P(glBufferSubData),
-	P(glDrawElements), P(glDrawArrays), P(glCopyTexSubImage2D), P(glReadPixels), P(glClear),
+	DIRECT(glTexImage2D), DIRECT(glCompressedTexImage2D), P(glTexStorage2DEXT), DIRECT(glTexSubImage2D),
+	DIRECT(glCompressedTexSubImage2D), P(glGenerateMipmap), P(glBufferData), P(glBufferSubData),
+	DIRECT(glDrawElements), DIRECT(glDrawArrays), P(glCopyTexSubImage2D), P(glReadPixels), P(glClear),
 	P(glGetError), P(glGetIntegerv), P(glIsEnabled), P(glGetVertexAttribiv), P(glLinkProgram),
 	{ NULL, NULL, NULL }
 };
@@ -172,6 +198,7 @@ PS4GL_GetProcAddress(const char *name)
 		return (void*)&__wrap_glShaderSource;
 	for(GlProc *p = s_timed; p->name; p++)
 		if(strcmp(p->name, name) == 0){
+			if(!p->driver) return p->wrapper;
 			if(*p->driver == NULL)
 				*p->driver = ps4glGetProcAddress(name);
 			return *p->driver ? p->wrapper : NULL;
@@ -426,14 +453,54 @@ GpuTimerFrame(void)
 	}
 }
 
+// Completed presents, measured swap-to-swap. Allocations are the game's
+// direct GPU pool and its direct or flexible CPU heap, in MiB.
+static void
+FrameStats(void)
+{
+	static uint64_t start, last, longest;
+	static unsigned frames;
+	uint64_t now = sceKernelGetProcessTime();
+	if(last){
+		uint64_t dt = now - last;
+		if(dt > longest) longest = dt;
+		frames++;
+	}else{
+		start = now;
+		s_drawCalls = s_uploadCalls = 0;
+	}
+	last = now;
+	uint64_t elapsed = now - start;
+	if(elapsed < 1000000 || !frames) return;
+	size_t heap, used, freeDirect, freeFlex;
+	PS4_MemStats(&heap, &used);
+	PS4_MemFree(&freeDirect, &freeFlex);
+	bool directHeap = PS4_MemIsDirect() != 0;
+	PS4_Log("[stats] fps=%.1f avg_ms=%.2f max_ms=%.2f draws=%u uploads=%u "
+		"direct_reserved_MiB=%zu flexible_reserved_MiB=%zu heap_used_MiB=%zu "
+		"direct_largest_free_MiB=%zu flexible_free_MiB=%zu",
+		frames * 1e6 / elapsed, elapsed / (1000.0 * frames), longest / 1000.0,
+		s_drawCalls, s_uploadCalls, (s_videoPoolBytes + (directHeap ? heap : 0)) >> 20,
+		(directHeap ? 0 : heap) >> 20, used >> 20, freeDirect >> 20, freeFlex >> 20);
+	start = now;
+	frames = longest = s_drawCalls = s_uploadCalls = 0;
+}
+
 extern "C" void
 PS4GL_SwapBuffers(void)
 {
 	if(s_initOk){
 		GpuTimerFrame();
 		uint64_t t0 = PS4_PerfGLBegin();
+		static bool presented;
+		if(!presented) PS4_GnmBoot("enter first present");
 		ps4glSwapBuffers();
 		PS4_PerfGLEnd(PS4_GL_SWAP, t0, 0);
+		if(!presented){
+			PS4_GnmBoot("first present returned");
+			presented = true;
+		}
+		FrameStats();
 	}
 	PS4_PerfFrame();
 }

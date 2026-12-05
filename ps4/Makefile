@@ -223,7 +223,7 @@ GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo un
 GIT_DIRTY := $(shell git -C $(ROOT) diff --quiet HEAD -- src ps4/Makefile 2>/dev/null || echo +)
 # the build stamp (the log's first line); the GNM build names its renderer
 ifeq ($(GNM),1)
-BUILD_STAMP = $(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) GNM (PS4GL_GNM, no Piglet) $(VARIANT) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER)
+BUILD_STAMP = $(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) category=$(SFO_CATEGORY) GNM (PS4GL_GNM, no Piglet) $(VARIANT) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER)
 else
 BUILD_STAMP = $(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER) pglconfig $(PIGLET_CONFIG)
 endif
@@ -243,7 +243,7 @@ endif
 ifeq ($(GNM),1)
 # every glShaderSource (glad's and the direct callers') -> the precompiled
 # binary for that source (src/skel/ps4/ps4_gnm.cpp)
-WRAPS += glShaderSource
+WRAPS += glShaderSource glTexImage2D glCompressedTexImage2D glTexSubImage2D glCompressedTexSubImage2D glDrawElements glDrawArrays
 endif
 $(ELF): $(ALL_OBJS)
 	@echo "  LD  $(notdir $@)"

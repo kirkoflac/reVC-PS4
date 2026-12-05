@@ -45,6 +45,12 @@ long _dwOperatingSystemVersion;
 #include <orbis/Sysmodule.h>
 
 #include "ps4_platform.h"
+
+#ifdef PS4_GNM
+extern "C" void PS4_GnmBoot(const char *label);
+#else
+static inline void PS4_GnmBoot(const char *) {}
+#endif
 #ifdef REVC_HOST_VULKAN
 void HostVulkanFrame();
 #endif
@@ -470,6 +476,7 @@ GameMain(void)
 	ControlsManager.MakeControllerActionsBlank();
 	ControlsManager.InitDefaultControlConfiguration();
 
+	PS4_GnmBoot("RenderWare (librw)");
 	PS4_Log("[start] RenderWare (librw)");
 	if(rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams)){
 		RsEventHandler(rsTERMINATE, nil);
@@ -537,6 +544,7 @@ GameMain(void)
 					PS4_Log("[start] CGame::InitialiseOnceAfterRW");
 					if(!CGame::InitialiseOnceAfterRW())
 						RsGlobal.quit = TRUE;
+					PS4_GnmBoot("front end");
 					PS4_Log("[start] front end");
 					gGameState = GS_INIT_FRONTEND;
 					TRACE("gGameState = GS_INIT_FRONTEND;");
@@ -570,8 +578,10 @@ GameMain(void)
 					break;
 
 				case GS_INIT_PLAYING_GAME:
+					PS4_GnmBoot("loading the game");
 					PS4_Log("[start] loading the game");
 					InitialiseGame();
+					PS4_GnmBoot("game loaded");
 					PS4_Log("[start] game loaded");
 					FrontEndMenuManager.m_bGameNotLoaded = false;
 					gGameState = GS_PLAYING_GAME;
@@ -803,6 +813,7 @@ main(int argc, char *argv[])
 	PS4_LogOpen(PS4_DATA_DIR);
 	PS4_Log("reVC for PS4 (build %s)", g_PS4_BUILD);
 	PS4_InstallCrashHandler();
+	PS4_GnmBoot("log and crash handler ready");
 #ifdef PS4_CRASHTEST
 	{ volatile int *p = (volatile int*)16; *p = 1; }
 #endif
