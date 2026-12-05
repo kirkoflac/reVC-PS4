@@ -77,6 +77,8 @@ LIBRW_FLAGS += -DPS4_GNM -DLIBRW_PS4_GNM
 GAME_FLAGS += -DPS4_GNM -DLIBRW_PS4_GNM -I$(GNM_DIR)/include
 LIBS := -lSDL2 -lopenal -lpthread -lm
 GNM_SHADERS_CPP := $(OBJDIR)/gnm_shaders.cpp
+# the same GL entry points ps4/Makefile wraps for GNM=1 (ps4_gnm.cpp counts them)
+GL_LDFLAGS += $(foreach w,glTexImage2D glCompressedTexImage2D glTexSubImage2D glCompressedTexSubImage2D glDrawElements glDrawArrays,-Wl,--wrap=$(w))
 endif
 
 obj = $(OBJDIR)/$(subst $(ROOT)/,,$(basename $(1))).o
