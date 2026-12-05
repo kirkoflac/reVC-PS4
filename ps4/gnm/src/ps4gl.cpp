@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <deque>
 #include <vector>
 #include <string>
 #include "ps4gl.h"
@@ -340,9 +341,14 @@ static GLuint NewName() { return s_nextName++; }
 // ---- буферы: данные — в видеопамяти. Кадр выполняется целиком при показе,
 // поэтому если буфер уже нужен рисованию этого кадра, а программа его меняет —
 // берём новую память (копию), старую освобождаем после показа.
-struct Buffer { void *data; size_t size; int usedFrame; };
-static Buffer s_buffers[65536];
-static Buffer *FindBuffer( GLuint name ) { return name && name < 65536 ? &s_buffers[name] : NULL; }
+struct Buffer { void *data = NULL; size_t size = 0; int usedFrame = -1; bool deleted = false; };
+// Buffer names index s_buffers. Deleted names are reused (oldest first, once
+// enough have piled up): a game that streams models makes and deletes buffers
+// all the time, and a fixed table of never-reused names ran out after 65535
+// buffers in total (glGenBuffers gave 0 and the game drew from address 0).
+static std::vector<Buffer> s_buffers( 1 );
+static std::deque<GLuint> s_freeBufferNames;
+static Buffer *FindBuffer( GLuint name ) { return name && name < s_buffers.size() ? &s_buffers[name] : NULL; }
 
 static bool BufferRealloc( Buffer *b, size_t size, bool keepData )
 {
@@ -2027,8 +2033,11 @@ void glDeleteBuffers( GLsizei n, const GLuint *ids )
 	for ( GLsizei i = 0; i < n; i++ )
 	{
 		Buffer *b = FindBuffer( ids[i] );
-		if ( b && b->data ) { GpuFreeLater( b->data, b->size ? b->size : 4 ); b->data = NULL; b->size = 0; }
-		if ( !ids[i] ) continue;
+		if ( !b || b->deleted ) continue;				// 0, a name never made, or deleted twice
+		if ( b->data ) GpuFreeLater( b->data, b->size ? b->size : 4 );
+		*b = Buffer();
+		b->deleted = true;
+		s_freeBufferNames.push_back( ids[i] );
 		// удалённый буфер отвязывается от текущих привязок и от текущего VAO
 		for ( GLuint &bound : s_boundBuffer ) if ( bound == ids[i] ) bound = 0;
 		for ( Attrib &a : s_attr ) if ( a.buffer == ids[i] ) { a.buffer = 0; a.offset = 0; }
@@ -2134,14 +2143,23 @@ static void GenNames( GLsizei n, GLuint *ids )
 	if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	for ( GLsizei i = 0; i < n; i++ ) ids[i] = NewName();
 }
-static GLuint s_nextBuffer = 1;	// свой счётчик: номер буфера = место в s_buffers
 void glGenBuffers( GLsizei n, GLuint *ids )
 {
-		if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	for ( GLsizei i = 0; i < n; i++ )
 	{
-		if ( s_nextBuffer >= 65536 ) { ps4glLog( "ps4gl: more than 65535 buffers" ); ids[i] = 0; continue; }
-		ids[i] = s_nextBuffer++;
+		// a deleted name only comes back after 1024 others were deleted: a stale
+		// reference (another VAO's attribute) then rarely meets a new buffer
+		if ( s_freeBufferNames.size() > 1024 )
+		{
+			ids[i] = s_freeBufferNames.front();
+			s_freeBufferNames.pop_front();
+			s_buffers[ids[i]] = Buffer();
+			continue;
+		}
+		if ( s_buffers.size() >= 0x7FFFFFFF ) { GlError( GL_OUT_OF_MEMORY ); ids[i] = 0; continue; }
+		ids[i] = (GLuint)s_buffers.size();
+		s_buffers.push_back( Buffer() );
 	}
 }
 void glGenFramebuffers( GLsizei n, GLuint *ids ) { GenNames( n, ids ); }
