@@ -66,6 +66,14 @@ ifeq ($(GNM),1)
   TITLE := reVC (GNM)
   TITLE_ID := REVC00004
   CONTENT_ID := IV0000-REVC00004_00-REVCPS4GNM000000
+  # GNM_AUTH=default: the eboot signed as PS4GL_GNM's cube sample is (create-fself's
+  # default authinfo, only the PAID), installed beside REVC00004 as REVC00005
+  ifeq ($(GNM_AUTH),default)
+    VARIANT := $(VARIANT)-defauth
+    TITLE := reVC (GNM, default auth)
+    TITLE_ID := REVC00005
+    CONTENT_ID := IV0000-REVC00005_00-REVCPS4GNMAUTH00
+  endif
 endif
 OBJDIR    := $(CURDIR)/build/$(VARIANT)/obj
 STAGE     := $(CURDIR)/build/$(VARIANT)/pkg
@@ -279,7 +287,7 @@ ifeq ($(DEBUG),1)
 else
 	@$(STRIP) --strip-debug $(ELF) -o $(ELF).s
 endif
-	@$(FSELF) -in=$(ELF).s -out=$(ELF).oelf --eboot "$@" --paid $(PAID) --authinfo $(AUTHINFO)
+	@$(FSELF) -in=$(ELF).s -out=$(ELF).oelf --eboot "$@" --paid $(PAID) $(if $(filter default,$(GNM_AUTH)),,--authinfo $(AUTHINFO))
 
 $(STAGE)/sce_sys/param.sfo: Makefile
 	@mkdir -p $(dir $@) && rm -f $@
