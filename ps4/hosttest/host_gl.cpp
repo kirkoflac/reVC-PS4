@@ -7,6 +7,10 @@
 //                             (the default framebuffer, read before the swap:
 //                             what the PS4 would show)
 //   HOST_FRAMES=N             exit after N frames
+//   REVC_SHADERDUMP=dir       also every shader source as it reaches
+//                             glShaderSource, as dir/<hash>.vert|.frag: the
+//                             exact text the GNM build (ps4/gnm, no run-time
+//                             compiler) needs precompiled, under its hash
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -187,7 +191,49 @@ PS4GL_PollError(void)
 extern "C" int PS4GL_HaveShaderCompiler(void) { return s_initOk && !getenv("HOST_NO_SHACC"); }
 const char *PS4GL_GetError(void) { return s_glError; }
 const char *PS4GL_GetShaccPathsTried(void) { return "/data/self/system/common/lib/libSceShaccVSH.sprx"; }
-extern "C" void *PS4GL_GetProcAddress(const char *name) { return SDL_GL_GetProcAddress(name); }
+
+// glShaderSource is --wrap'ed (Makefile): every caller, glad's pointer too
+extern "C" void __real_glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length);
+extern "C" void
+__wrap_glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length)
+{
+	const char *dir = getenv("REVC_SHADERDUMP");
+	if(dir && string){
+		// the same hash as src/skel/ps4/ps4_gnm.cpp and ps4/gnm/tools/revcshaders.py:
+		// FNV-1a 64 of the parts, concatenated
+		uint64_t h = 0xcbf29ce484222325ULL;
+		for(GLsizei i = 0; i < count; i++){
+			if(string[i] == NULL) continue;
+			size_t n = length && length[i] >= 0 ? (size_t)length[i] : strlen(string[i]);
+			for(size_t k = 0; k < n; k++){
+				h ^= (unsigned char)string[i][k];
+				h *= 0x100000001b3ULL;
+			}
+		}
+		GLint type = 0;
+		glGetShaderiv(shader, GL_SHADER_TYPE, &type);
+		char path[512];
+		snprintf(path, sizeof(path), "%s/%016llx.%s", dir, (unsigned long long)h,
+			type == GL_FRAGMENT_SHADER ? "frag" : "vert");
+		if(FILE *f = fopen(path, "wb")){
+			for(GLsizei i = 0; i < count; i++){
+				if(string[i] == NULL) continue;
+				size_t n = length && length[i] >= 0 ? (size_t)length[i] : strlen(string[i]);
+				fwrite(string[i], 1, n, f);
+			}
+			fclose(f);
+		}
+	}
+	__real_glShaderSource(shader, count, string, length);
+}
+
+extern "C" void *
+PS4GL_GetProcAddress(const char *name)
+{
+	if(strcmp(name, "glShaderSource") == 0)
+		return (void*)&__wrap_glShaderSource;
+	return SDL_GL_GetProcAddress(name);
+}
 
 extern "C" void
 PS4GL_ShaderError(const char *what, const char *log)

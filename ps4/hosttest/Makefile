@@ -32,7 +32,7 @@ GAME_SRCS := $(filter-out \
   $(SRC)/audio/sampman_miles.cpp $(SRC)/audio/sampman_null.cpp \
   $(SRC)/extras/custompipes_d3d9.cpp, $(GAME_SRCS))
 # the PS4 layer without the Piglet driver, the heap and the libc gaps
-PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
+PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp $(SRC)/skel/ps4/ps4_gnm.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
 HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_gl.cpp $(CURDIR)/host_save.cpp
 PS4_C_SRCS := $(SRC)/skel/ps4/ps4_plmpeg.c
 GAME_INCS := $(foreach d,$(GAME_DIRS),-I$(SRC)/$(d)) -I$(SRC)/skel/ps4 -I$(SRC)/audio/eax -I$(SRC)/extras/shaders
@@ -47,6 +47,7 @@ GAME_FLAGS  := $(COMMON) -I$(ROOT)/vendor/librw -I$(SRC) $(GAME_INCS) -I$(ROOT)/
 
 WRAPS := fopen open stat lstat access opendir mkdir rmdir remove unlink rename chdir getcwd realpath
 LDFLAGS := -fsanitize=address $(foreach w,$(WRAPS),-Wl,--wrap=$(w))
+GL_LDFLAGS := -Wl,--wrap=glShaderSource	# host_gl.cpp: REVC_SHADERDUMP's <hash>.vert/.frag
 LIBS := -lSDL2 -lGLESv2 -lopenal -lpthread -lm
 
 ifneq ($(VULKAN_LIBRW),)
@@ -89,7 +90,7 @@ $(OBJDIR)/GitSHA1.o:
 
 $(BIN): $(OBJS)
 	@echo "  LD  $@"
-	@$(CXX) $(LDFLAGS) $^ $(LIBS) -o $@
+	@$(CXX) $(LDFLAGS) $(if $(VULKAN_LIBRW),,$(GL_LDFLAGS)) $^ $(LIBS) -o $@
 
 clean:
 	rm -rf $(CURDIR)/build/obj $(BIN)
