@@ -44,8 +44,10 @@ line says `GNM (PS4GL_GNM, no Piglet) release-gnm`.
   concatenated), finds the precompiled binary for it and loads it with
   `glShaderBinary`. All callers go through it: librw (glad's pointer), the
   present pass/FXAA, postfx, the set-up/error screen and the intro player. A
-  source without a binary stops with an error screen naming its hash.
-  - `revc/src/<hash>.vert|.frag`: the 32 sources, as the game passes them;
+  hash miss writes the full source to /data/reVC/missing_<hash>.glsl. The
+  first multipart RenderWare program requires an exact match. Other programs
+  substitute a position-only vertex stage or a solid magenta fragment stage.
+  - `revc/src/<hash>.vert|.frag`: the exact game sources and two diagnostic fallback stages;
   - `revc/sb/<hash>.*.sb`: their binaries (`tools/shadersbC.py`);
   - the Makefile turns them into a table in the eboot
     (`tools/revcshaders.py embed`: no LLVM needed to build).
@@ -59,7 +61,9 @@ It runs the Linux test build (`ps4/hosttest`) four times with
 `REVC_SHADERDUMP` (gameplay, intro, set-up screen, no FXAA), where
 `host_gl.cpp` writes every source reaching `glShaderSource` as
 `<hash>.vert/.frag`, then `revcshaders.py import` and `compile`.
-`revcshaders.py check` says whether every source has its binary.
+`revcshaders.py check` reconstructs the GLES2 recipes directly from the game and checks the source
+and stage inside each binary. The compile command materializes missing recipes
+even if no host run exercised them.
 
 The skinning shaders are built with `MAX_BONES 64` (librw: forced on GNM,
 the host's GLES gives 64 too); anything else in a source that depends on the

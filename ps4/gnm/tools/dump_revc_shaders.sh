@@ -2,7 +2,7 @@
 # dump_revc_shaders.sh GAMEDIR -- regenerates ps4/gnm/revc (the GNM build's
 # precompiled shaders) from the code as it is now:
 #   1. builds the host test (ps4/hosttest) and runs it with REVC_SHADERDUMP,
-#      four times, so every shader source reaches glShaderSource:
+#      four times to exercise common paths and cross-check the static recipes:
 #        a) the game to gameplay (librw's 22 programs, postfx, FXAA present)
 #        b) the intro video (its YUV shader)
 #        c) no game files (the set-up screen's shader)
@@ -33,4 +33,5 @@ rm -f "$ROOT/ps4/gnm/revc/src/"*.vert "$ROOT/ps4/gnm/revc/src/"*.frag
 python3 "$HERE/revcshaders.py" import "$OUT/a" "$OUT/b" "$OUT/c" "$OUT/d"
 PATH="$LLVM/bin:$PATH" LD_LIBRARY_PATH="$LLVM/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 	python3 "$HERE/revcshaders.py" compile
+python3 "$HERE/revcshaders.py" check
 rm -rf "$OUT"

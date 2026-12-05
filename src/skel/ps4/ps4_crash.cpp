@@ -55,8 +55,12 @@ static void
 Out(const char *s)
 {
 	int fd = PS4_LogFd();
-	if(fd >= 0)
+	if(fd >= 0){
 		write(fd, s, strlen(s));
+#ifdef PS4_GNM
+		fsync(fd);
+#endif
+	}
 }
 
 static void
