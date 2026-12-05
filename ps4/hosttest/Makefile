@@ -62,8 +62,28 @@ GAME_FLAGS := -I$(VULKAN_LIBRW) -isystem $(VULKAN_HEADERS) $(GAME_FLAGS)
 LIBS := $(VULKAN_LIBRW_ARCHIVE) -lSDL3 -lvulkan -lGLESv2 -lopenal -lpthread -lm
 endif
 
+# HOST_GNM=1: the GNM build's graphics (make -C ps4 GNM=1): the real driver
+# ps4/gnm/src/ps4gl.cpp with its address checks (PS4GL_HOSTCHECK), the real
+# ps4_gnm.cpp and its precompiled shaders, over host_gnm.cpp's stand-ins for
+# VideoOut/GNM (a "GPU" thread that checks and fences, draws nothing)
+#   -> build/revc-host-gnm (run.sh: HOST_GNM=1)
+ifeq ($(HOST_GNM),1)
+GNM_DIR := $(ROOT)/ps4/gnm
+OBJDIR := $(CURDIR)/build/gnm-obj
+BIN := $(CURDIR)/build/revc-host-gnm
+PS4_SRCS := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
+HOST_SRCS := $(CURDIR)/host_stubs.cpp $(CURDIR)/host_gnm.cpp $(CURDIR)/host_save.cpp
+LIBRW_FLAGS += -DPS4_GNM -DLIBRW_PS4_GNM
+GAME_FLAGS += -DPS4_GNM -DLIBRW_PS4_GNM -I$(GNM_DIR)/include
+LIBS := -lSDL2 -lopenal -lpthread -lm
+GNM_SHADERS_CPP := $(OBJDIR)/gnm_shaders.cpp
+endif
+
 obj = $(OBJDIR)/$(subst $(ROOT)/,,$(basename $(1))).o
 OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS) $(GAME_SRCS) $(PS4_SRCS) $(PS4_C_SRCS) $(HOST_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
+ifeq ($(HOST_GNM),1)
+OBJS += $(call obj,$(GNM_DIR)/src/ps4gl.cpp) $(OBJDIR)/gnm_shaders.o
+endif
 
 .PHONY: all clean
 all: $(BIN)
@@ -82,6 +102,14 @@ $(foreach s,$(LIBRW_SRCS),$(eval $(call cxx_rule,$(s),$(LIBRW_FLAGS))))
 $(foreach s,$(LIBRW_C_SRCS),$(eval $(call c_rule,$(s),$(LIBRW_FLAGS))))
 $(foreach s,$(PS4_C_SRCS),$(eval $(call c_rule,$(s),$(GAME_FLAGS))))
 $(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(HOST_SRCS),$(eval $(call cxx_rule,$(s),$(GAME_FLAGS))))
+ifeq ($(HOST_GNM),1)
+$(eval $(call cxx_rule,$(GNM_DIR)/src/ps4gl.cpp,$(GAME_FLAGS) -I$(GNM_DIR)/src -DPS4GL_HOSTCHECK))
+$(GNM_SHADERS_CPP): $(wildcard $(GNM_DIR)/revc/src/*) $(wildcard $(GNM_DIR)/revc/sb/*.sb) $(GNM_DIR)/tools/revcshaders.py
+	@mkdir -p $(dir $@)
+	@python3 $(GNM_DIR)/tools/revcshaders.py embed $@
+$(OBJDIR)/gnm_shaders.o: $(GNM_SHADERS_CPP)
+	@$(CXX) $(CXXSTD) -O1 -c $< -o $@
+endif
 
 $(OBJDIR)/GitSHA1.o:
 	@mkdir -p $(OBJDIR)

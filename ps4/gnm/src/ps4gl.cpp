@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <deque>
 #include <vector>
 #include <string>
 #include "ps4gl.h"
@@ -83,6 +84,24 @@ static int s_back;										// какой кадр сейчас рисуем
 static int s_frame;
 static bool s_clearedBackThisFrame;
 static uint32_t s_lastClearBGRA = 0xFF000000u;
+static bool s_noMips;		// /data/ps4gl/nomips.txt: sample level 0 only (if mips look wrong on hardware)
+
+// ---- данные рисований на кадр (константы, таблицы V#, вершины переноса) ----
+// Two arenas, one per frame in flight (s_back), like the command buffers: a frame's
+// arena is reused only after the GPU signalled the end of that frame (s_frameDone).
+static uint8_t *s_upload[2];
+static const size_t UPLOAD_BYTES = 48u << 20;
+// how much of the arena and of the command buffer a frame may use before it is split:
+// all of it, except in the host test (PS4GL_HOSTCHECK: PS4GL_SPLIT_KB=n, to make
+// the frame split happen all the time)
+static size_t s_uploadLimit = UPLOAD_BYTES, s_cmdLimitDwords = DCB_BYTES / 4;
+static size_t s_uploadOff;
+static bool s_uploadFull;								// an Upload failed since this was cleared
+
+// this frame so far (for the stats line and the frame split)
+static int s_frameDraws, s_frameSplits;
+static size_t s_frameCmdBytes, s_frameUploadBytes;		// parts already submitted by a split
+static bool FrameRoom( size_t dwords, size_t bytes );
 
 // ---- распределитель видеопамяти: свободные куски по адресу, первый подходящий ----
 static std::map<uintptr_t, size_t> s_free;				// начало -> размер
@@ -179,6 +198,8 @@ static void BeginFrameCommands()
 	s_cmd = s_cmdStart = s_dcb[s_back];
 	s_cmd += sceGnmDrawInitDefaultHardwareState350( s_cmd, 256 );
 	DrawFrameReset();
+	s_frameDraws = s_frameSplits = 0;
+	s_frameCmdBytes = s_frameUploadBytes = 0;
 	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
 	s_clearedBackThisFrame = false;
 }
@@ -267,11 +288,47 @@ int ps4glInit( size_t videoPoolBytes )
 	s_frameDone = (volatile uint32_t *)PoolAlloc( 256, 256 );
 	if ( !s_frameDone ) return 0;
 	s_frameDone[0] = s_frameDone[1] = 1;
+	{
+		// The mip layout (linear aligned, as shadPS4 computes it) was never checked on a
+		// console: this file turns mip sampling off without a rebuild.
+		struct stat st;
+		s_noMips = stat( "/data/ps4gl/nomips.txt", &st ) == 0;
+		ps4glLog( "ps4gl: mipmaps %s", s_noMips ? "OFF (/data/ps4gl/nomips.txt)" : "on (RGBA8, power of two, >= 64 wide; /data/ps4gl/nomips.txt turns them off)" );
+	}
 	s_back = 0; s_fbIdx = 0; s_flipsPending = 0;
 	DrawInit();
 	ApplySupersampling();
 	BeginFrameCommands();
 	return 1;
+}
+
+// One log line every 600 frames (~10 s): what frames cost and how full things are.
+// "split" counts frames that ran out of command or upload space (each a CPU stall).
+static int s_lastFrameDraws[2];
+static size_t s_textureCount;
+static void FrameStats()
+{
+	static int n, maxDraws, splitFrames, splits;
+	static size_t maxCmd, maxUp, sumDraws;
+	const size_t cmd = s_frameCmdBytes + (size_t)( s_cmd - s_dcb[s_back] ) * 4;
+	const size_t up = s_frameUploadBytes + s_uploadOff;
+	s_lastFrameDraws[s_back] = s_frameDraws;
+	n++;
+	sumDraws += (size_t)s_frameDraws;
+	if ( s_frameDraws > maxDraws ) maxDraws = s_frameDraws;
+	if ( cmd > maxCmd ) maxCmd = cmd;
+	if ( up > maxUp ) maxUp = up;
+	if ( s_frameSplits ) { splitFrames++; splits += s_frameSplits; }
+	if ( n < 600 && s_frame > 1 ) return;
+	ps4glLog( "ps4gl: stats frame %d: draws avg %d max %d, commands max %llu/%llu KiB, uploads max %llu/%llu KiB, "
+	          "split frames %d (%d splits), video memory %llu MiB used, peak %llu of %llu MiB, %llu textures",
+	          s_frame, n ? (int)( sumDraws / n ) : 0, maxDraws,
+	          (unsigned long long)( maxCmd >> 10 ), (unsigned long long)( DCB_BYTES >> 10 ),
+	          (unsigned long long)( maxUp >> 10 ), (unsigned long long)( UPLOAD_BYTES >> 10 ),
+	          splitFrames, splits, (unsigned long long)( s_gpuUsed >> 20 ), (unsigned long long)( s_gpuPeak >> 20 ),
+	          (unsigned long long)( ( s_poolEnd - s_pool ) >> 20 ), (unsigned long long)s_textureCount );
+	n = maxDraws = splitFrames = splits = 0;
+	maxCmd = maxUp = sumDraws = 0;
 }
 
 void ps4glSwapBuffers( void )
@@ -282,8 +339,9 @@ void ps4glSwapBuffers( void )
 	// в этот кадр ничего не рисовали: иначе на экран попал бы один из старых кадров
 	if ( !s_clearedBackThisFrame && !s_frameDrawsFb0 )
 		DmaFill( s_fb[s_fbIdx], s_lastClearBGRA, (size_t)SCREEN_W * SCREEN_H * 4 );
-	else if ( s_ssScale > 1 )
+	else if ( s_ssScale > 1 && FrameRoom( 600, 4096 ) )
 		ResolveSupersampling();
+	FrameStats();
 	s_frameDrawsFb0 = 0;
 	// заготовка для показа: последние 64 слова — NOP с меткой PrepareFlip,
 	// без неё sceGnmSubmitAndFlipCommandBuffers возвращает ошибку
@@ -325,7 +383,18 @@ void ps4glSwapBuffers( void )
 	s_frame++;
 	s_frameNo = s_frame;
 	s_back ^= 1;
-	while ( !s_frameDone[s_back] ) sceKernelUsleep( 100 );
+	// the GPU must be done with the frame that used this slot (its command buffer and
+	// upload arena are reused now). A GPU hang shows up here: say so in the log.
+	for ( uint64_t waited = 0, nextSay = 2000000; !s_frameDone[s_back]; waited += 100 )
+	{
+		if ( waited >= nextSay )
+		{
+			ps4glLog( "ps4gl: GPU hang? frame %d not finished after %llu s (%d draws in it)", s_frame - 2,
+			          (unsigned long long)( waited / 1000000 ), s_lastFrameDraws[s_back] );
+			nextSay += 10000000;
+		}
+		sceKernelUsleep( 100 );
+	}
 	s_fbIdx = ( s_fbIdx + 1 ) % 3;
 	ApplySupersampling();
 	BeginFrameCommands();
@@ -340,9 +409,14 @@ static GLuint NewName() { return s_nextName++; }
 // ---- буферы: данные — в видеопамяти. Кадр выполняется целиком при показе,
 // поэтому если буфер уже нужен рисованию этого кадра, а программа его меняет —
 // берём новую память (копию), старую освобождаем после показа.
-struct Buffer { void *data; size_t size; int usedFrame; };
-static Buffer s_buffers[65536];
-static Buffer *FindBuffer( GLuint name ) { return name && name < 65536 ? &s_buffers[name] : NULL; }
+struct Buffer { void *data = NULL; size_t size = 0; int usedFrame = -1; bool deleted = false; };
+// Buffer names index s_buffers. Deleted names are reused (oldest first, once
+// enough have piled up): a game that streams models makes and deletes buffers
+// all the time, and a fixed table of never-reused names ran out after 65535
+// buffers in total (glGenBuffers gave 0 and the game drew from address 0).
+static std::vector<Buffer> s_buffers( 1 );
+static std::deque<GLuint> s_freeBufferNames;
+static Buffer *FindBuffer( GLuint name ) { return name && name < s_buffers.size() ? &s_buffers[name] : NULL; }
 
 static bool BufferRealloc( Buffer *b, size_t size, bool keepData )
 {
@@ -635,20 +709,30 @@ static void FlushCaches()
 	*s_cmd++ = 0xFFFFFFFFu; *s_cmd++ = 0; *s_cmd++ = 10;
 }
 
-static bool CmdRoom( size_t dwords )
+// ---- данные рисований на кадр (константы, таблицы V#, вершины переноса) ----
+// (the arenas: s_upload, at the top)
+
+static void *Upload( const void *src, size_t bytes, size_t align = 256 )
 {
-	if ( (size_t)( s_cmd - s_dcb[s_back] ) + dwords + 1024 < DCB_BYTES / 4 ) return true;
-	static int s_said;
-	if ( s_said++ < 5 ) ps4glLog( "ps4gl: command buffer is full, draw skipped" );
-	GlError( GL_OUT_OF_MEMORY );
-	return false;
+	size_t o = ( s_uploadOff + align - 1 ) & ~( align - 1 );
+	if ( o > s_uploadLimit || bytes > s_uploadLimit - o )
+	{
+		s_uploadFull = true;		// the caller splits the frame and tries again (DrawCommon)
+		return NULL;
+	}
+	s_uploadOff = o + bytes;
+	uint8_t *p = s_upload[s_back] + o;
+	if ( src ) memcpy( p, src, bytes );
+	return p;
 }
 
 // Отправить всё нарисованное видеокарте и дождаться конца работы, не показывая кадр.
 // Обычно команды копятся до ps4glSwapBuffers, но процессору иногда нужен готовый результат.
+// rewind: once the GPU is done, the frame's command buffer and upload arena start
+// over from the beginning (everything in them has been executed).
 static volatile uint32_t *s_waitLabel;
 static uint32_t s_waitValue;
-static bool SubmitAndWait()
+static bool SubmitAndWait( bool rewind = false )
 {
 	if ( !s_waitLabel )
 	{
@@ -674,41 +758,62 @@ static bool SubmitAndWait()
 		ps4glLog( "ps4gl: submit before reading failed: %x", rs );
 		return false;
 	}
+	bool done = true;
+	for ( int waited = 0; *s_waitLabel != value; waited++ )
+	{
+		if ( waited > 20000 )									// больше двух секунд: видеокарта зависла
+		{
+			ps4glLog( "ps4gl: GPU did not finish in time (frame %d, mid-frame submit)", s_frameNo );
+			done = false;
+			break;
+		}
+		sceKernelUsleep( 100 );
+	}
+	if ( done && rewind )
+	{
+		s_frameCmdBytes += (size_t)( s_cmd - s_dcb[s_back] ) * 4;
+		s_frameUploadBytes += s_uploadOff;
+		s_cmd = s_dcb[s_back];
+		s_uploadOff = 0;
+	}
 	// продолжение кадра — новая отправка: состояние видеокарты задаём заново, как в начале кадра
 	s_cmdStart = s_cmd;
 	s_cmd += sceGnmDrawInitDefaultHardwareState350( s_cmd, 256 );
 	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
 	s_fbChanged = true;
-	for ( int waited = 0; *s_waitLabel != value; waited++ )
-	{
-		if ( waited > 20000 )									// больше двух секунд: видеокарта зависла
-		{
-			ps4glLog( "ps4gl: GPU did not finish in time" );
-			return false;
-		}
-		sceKernelUsleep( 100 );
-	}
+	return done;
+}
+
+// The frame's command buffer or upload arena is full: submit what the frame has so
+// far, wait for the GPU, and start both over. Costs a CPU stall, but nothing is lost
+// (before, the draws were dropped). The frame is still shown whole at the swap.
+static bool SplitFrame( const char *why )
+{
+	static int s_said;
+	if ( s_said++ < 10 )
+		ps4glLog( "ps4gl: frame %d: %s full after %d draws (%llu KiB commands, %llu KiB uploads): "
+		          "submitting the frame so far and waiting for the GPU", s_frameNo, why, s_frameDraws,
+		          (unsigned long long)( ( s_frameCmdBytes + (size_t)( s_cmd - s_dcb[s_back] ) * 4 ) >> 10 ),
+		          (unsigned long long)( ( s_frameUploadBytes + s_uploadOff ) >> 10 ) );
+	if ( !SubmitAndWait( true ) ) { GlError( GL_OUT_OF_MEMORY ); return false; }
+	s_frameSplits++;
 	return true;
 }
 
-// ---- данные рисований на кадр (константы, таблицы V#, вершины переноса) ----
-static uint8_t *s_upload[2];
-static const size_t UPLOAD_BYTES = 48u << 20;
-static size_t s_uploadOff;
-static void *Upload( const void *src, size_t bytes, size_t align = 256 )
+// Room for <dwords> more commands (plus the 1024 kept for the end of the frame) and
+// <bytes> more uploads; splits the frame when there isn't.
+static bool FrameRoom( size_t dwords, size_t bytes )
 {
-	size_t o = ( s_uploadOff + align - 1 ) & ~( align - 1 );
-	if ( o > UPLOAD_BYTES || bytes > UPLOAD_BYTES - o )
+	const size_t cmdUsed = (size_t)( s_cmd - s_dcb[s_back] );
+	const bool cmdOk = cmdUsed + dwords + 1024 < s_cmdLimitDwords;
+	const bool upOk = s_uploadOff + bytes + 1024 <= s_uploadLimit;
+	if ( cmdOk && upOk ) return true;
+	if ( dwords + 2048 + 512 >= s_cmdLimitDwords || bytes + 1024 > s_uploadLimit )
 	{
-		static int s_said;
-		if ( s_said++ < 5 ) ps4glLog( "ps4gl: per-frame upload memory is full" );
 		GlError( GL_OUT_OF_MEMORY );
-		return NULL;
+		return false;
 	}
-	s_uploadOff = o + bytes;
-	uint8_t *p = s_upload[s_back] + o;
-	if ( src ) memcpy( p, src, bytes );
-	return p;
+	return SplitFrame( cmdOk ? "upload memory" : "command buffer" );
 }
 
 // ---- текстуры: раскладка «линейная» (индекс 8) ----
@@ -730,6 +835,7 @@ struct Texture
 	int levels = 1, sampleLevels = 1;
 	GLenum immutableFormat = 0, compressedFormat = 0;
 	uint32_t filled = 1;					// какие уровни уже загружены
+	int usedFrame = -1000;					// last frame that sampled it (TexBeforeCpuWrite)
 	size_t mipOff[16] = {};
 	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {};
 };
@@ -788,7 +894,8 @@ static bool TexAlloc( Texture *t, int w, int h, int requested = 0 )
 		sampleLevels = std::min( levels, sampleLevels );
 	}
 	t->sampleLevels = sampleLevels;
-	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels;
+	// (memory a frame on the GPU may still sample is not cleared under it: new memory then)
+	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels && t->usedFrame < s_frameNo - 1;
 	if ( !same )
 	{
 		void *mem = GpuAlloc( bytes ? bytes : 256, 0x10000 );
@@ -798,15 +905,35 @@ static bool TexAlloc( Texture *t, int w, int h, int requested = 0 )
 		t->bytes = bytes ? bytes : 256;
 		memset( t->mem, 0, bytes );
 		t->filled = 1;
+		t->usedFrame = -1000;
 	}
 	t->w = w; t->h = h; t->pitch = pitch; t->rows = rows; t->levels = levels;
 	memcpy( t->mipOff, mipOff, sizeof( mipOff ) ); memcpy( t->mipPitch, mipPitch, sizeof( mipPitch ) );
 	memcpy( t->mipW, mipW, sizeof( mipW ) ); memcpy( t->mipH, mipH, sizeof( mipH ) );
 	return t->mem != NULL;
 }
+// The CPU is about to write texels. Frames are recorded whole and run on the GPU after
+// the swap, one of them possibly still running: if this or the previous frame samples
+// the texture, the write would show up in those draws (a video frame torn, an earlier
+// draw of this frame seeing the new picture). Give the texture new memory instead, as
+// glBufferData does for buffers; the old one is freed once those frames are done.
+// whole: the write replaces all there is (level 0 of a texture without mips), so the
+// old texels needn't be copied (reading video memory with the CPU is slow).
+static void TexBeforeCpuWrite( Texture *t, bool whole )
+{
+	if ( !t->mem || t->usedFrame < s_frameNo - 1 ) return;
+	void *mem = GpuAlloc( t->bytes, 0x10000 );
+	if ( !mem ) return;									// no memory: write in place (may tear)
+	if ( !whole || t->levels > 1 ) memcpy( mem, t->mem, t->bytes );
+	GpuFreeLater( t->mem, t->bytes );
+	t->mem = mem;
+	t->usedFrame = -1000;
+}
+
 // сколько уровней подряд от 0 загружено (минус один) — это LAST_LEVEL у T#
 static int TexLastLevel( const Texture *t )
 {
+	if ( s_noMips ) return 0;
 	int last = 0;
 	while ( last + 1 < t->sampleLevels && ( t->filled >> ( last + 1 ) & 1 ) ) last++;
 	return last;
@@ -955,6 +1082,7 @@ static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLe
 		size_t off = (uintptr_t)pixels, need = (size_t)(h-1) * srow + (size_t)w * sbpp;
 		if ( off > b->size || need > b->size - off ) { GlError( GL_INVALID_OPERATION ); return; }
 	}
+	TexBeforeCpuWrite( t, level == 0 && x0 == 0 && y0 == 0 && w >= t->w && h >= t->h );
 	uint8_t *base = (uint8_t *)t->mem + t->mipOff[level];
 	int pitch = t->mipPitch[level], maxRows = level ? t->mipH[level] : t->rows, maxW = level ? t->mipW[level] : t->pitch;
 	if ( x0 + w > maxW ) w = maxW - x0;
@@ -978,6 +1106,26 @@ static void TSharp( uint32_t *d, const Texture *t )
 	d[3] = t->sel | ( (uint32_t)TexLastLevel( t ) << 16 ) | ( 8u << 20 ) | ( 9u << 28 );	// LAST_LEVEL, раскладка 8, 2D
 	d[4] = (uint32_t)( t->pitch * t->block - 1 ) << 13;			// шаг строки в пикселях
 	d[5] = d[6] = d[7] = 0;
+}
+
+// What the texture unit may read for this T# (size, pitch, sampled levels) must lie
+// inside the texture's memory: a read past it can fault the GPU. Never expected to
+// fail; logged and replaced by the white texture if it does.
+static bool TexFitsMemory( const Texture *t )
+{
+	bool ok = t->mem && t->w >= 1 && t->h >= 1 && t->w <= 16384 && t->h <= 16384 &&
+	          ( t->w + t->block - 1 ) / t->block <= t->pitch && ( t->h + t->block - 1 ) / t->block <= t->rows &&
+	          (size_t)t->pitch * t->rows * t->bpe <= t->bytes;
+	for ( int l = 1, last = ok ? TexLastLevel( t ) : 0; l <= last && ok; l++ )
+		ok = t->mipW[l] == std::max( 1, t->w >> l ) && t->mipH[l] == std::max( 1, t->h >> l ) && t->mipPitch[l] >= t->mipW[l] &&
+		     t->mipOff[l] + (size_t)t->mipPitch[l] * t->mipH[l] * t->bpe <= t->bytes;
+	if ( !ok )
+	{
+		static int s_said;
+		if ( s_said++ < 5 ) ps4glLog( "ps4gl: texture %dx%d (pitch %d, rows %d, %llu bytes, %d levels) doesn't fit its memory: drawn white",
+		                              t->w, t->h, t->pitch, t->rows, (unsigned long long)t->bytes, TexLastLevel( t ) + 1 );
+	}
+	return ok;
 }
 
 static uint32_t WrapMode( GLenum w ) { return w == 0x8370 ? 1 : w == 0x812F ? 2 : w == 0x812D ? 6 : 0; }
@@ -1026,11 +1174,22 @@ static bool GetTarget( GLuint fboId, Target &t )
 	auto it = s_fbos.find( fboId );
 	if ( it == s_fbos.end() ) return false;
 	Texture *c = it->second.colorRb ? ( s_rbs.count( it->second.color ) ? s_rbs[it->second.color] : NULL ) : TexOf( it->second.color );
-	if ( !c || !c->mem || c->depth ) return false;
+	if ( !c || !c->mem || c->depth || c->w < 1 || c->h < 1 ) return false;
 	t.color = c->mem; t.pitch = c->pitch; t.w = c->w; t.h = c->h; t.rows = c->rows;
 	t.cbFormat = c->cbFormat; t.cbNumber = c->cbNumber; t.swap = c->bgra ? 1 : 0; t.flipY = false;
 	Texture *d = it->second.depthRb ? ( s_rbs.count( it->second.depth ) ? s_rbs[it->second.depth] : NULL ) : TexOf( it->second.depth );
-	if ( d && d->mem && d->depth ) { t.depth = d->mem; t.dpitch = d->pitch; t.drows = d->rows; }
+	if ( d && d->mem && d->depth )
+	{
+		// The rasteriser covers the colour target (scissor = its size): a smaller depth
+		// buffer would be written past its end by the GPU. Draw without depth then.
+		if ( d->pitch < t.w || d->rows < t.h )
+		{
+			static int s_said;
+			if ( s_said++ < 5 ) ps4glLog( "ps4gl: framebuffer %u: depth %dx%d smaller than colour %dx%d: drawing without depth",
+			                              fboId, d->w, d->h, t.w, t.h );
+		}
+		else { t.depth = d->mem; t.dpitch = d->pitch; t.drows = d->rows; }
+	}
 	return true;
 }
 
@@ -1166,6 +1325,61 @@ static void EmitTargetState( const Target &t, bool useGlState )
 struct CurrentAttrib { GLfloat v[4] = { 0, 0, 0, 1 }; };
 static CurrentAttrib s_currentAttrib[16];
 
+#ifdef PS4GL_HOSTCHECK
+// ps4/hosttest (HOST_GNM=1): every address the GPU would touch is checked against the
+// live video memory: inside the pool, and no part of it free.
+extern "C" void PS4_Log( const char *fmt, ... );
+extern "C" int ps4glHostCheckRange( uint64_t addr, uint64_t bytes )
+{
+	if ( addr < (uintptr_t)s_pool || bytes > (uint64_t)( s_poolEnd - s_pool ) || addr + bytes > (uintptr_t)s_poolEnd ) return 0;
+	auto it = s_free.lower_bound( (uintptr_t)( addr + bytes ) );
+	if ( it == s_free.begin() ) return 1;
+	--it;
+	return it->first + it->second <= addr ? 1 : 0;
+}
+static long s_hostProblems;
+static void HostProblem( const char *what, uint64_t a, uint64_t n )
+{
+	if ( s_hostProblems++ < 200 )
+		PS4_Log( "[gnmcheck] frame %d draw %d: %s: 0x%llx + %llu bytes is not inside live video memory", s_frameNo, s_frameDraws,
+		         what, (unsigned long long)a, (unsigned long long)n );
+}
+static void HostCheckV( const uint32_t *d, const char *what )
+{
+	static const uint8_t elem[16] = { 0, 1, 2, 2, 4, 4, 4, 4, 4, 4, 4, 8, 8, 12, 16, 0 };
+	uint64_t a = d[0] | ( (uint64_t)( d[1] & 0xFFFF ) << 32 );
+	uint64_t stride = ( d[1] >> 16 ) & 0x3FFF, recs = d[2], e = elem[( d[3] >> 15 ) & 15];
+	uint64_t n = stride ? ( recs ? ( recs - 1 ) * stride + ( e ? e : stride ) : 0 ) : recs;
+	if ( n && !ps4glHostCheckRange( a, n ) ) HostProblem( what, a, n );
+}
+static void HostCheckT( const uint32_t *d )
+{
+	uint64_t a = ( (uint64_t)d[0] << 8 ) | ( (uint64_t)( d[1] & 0xFF ) << 40 );
+	uint32_t dfmt = ( d[1] >> 20 ) & 63;
+	int bpe = dfmt == 10 || dfmt == 4 || dfmt == 5 ? 4 : dfmt == 12 || dfmt == 11 || dfmt == 35 ? 8 :
+	          dfmt == 14 || dfmt == 36 || dfmt == 37 ? 16 : dfmt == 2 || dfmt == 3 ? 2 : 1;
+	int block = dfmt >= 35 && dfmt <= 37 ? 4 : 1;
+	int w = ( d[2] & 0x3FFF ) + 1, h = ( ( d[2] >> 14 ) & 0x3FFF ) + 1, pitch = ( ( d[4] >> 13 ) & 0x3FFF ) + 1;
+	int last = ( d[3] >> 16 ) & 15;
+	if ( w > pitch ) HostProblem( "texture wider than its pitch", a, 0 );
+	// level 0, then the levels as the linear-aligned layout puts them (each 256-aligned)
+	uint64_t n = (uint64_t)( pitch / block ) * ( ( h + block - 1 ) / block ) * bpe;
+	const int pitchAlign = std::max( 8, 64 / bpe );
+	for ( int l = 1; l <= last; l++ )
+	{
+		int wl = std::max( 1, w >> l ), hl = std::max( 1, h >> l );
+		n = ( n + 255 ) & ~(uint64_t)255;
+		n += (uint64_t)( ( wl + pitchAlign - 1 ) / pitchAlign * pitchAlign ) * hl * bpe;
+	}
+	if ( !ps4glHostCheckRange( a, n ) ) HostProblem( "texture", a, n );
+}
+#define HOSTCHECK_V( d, what ) HostCheckV( d, what )
+#define HOSTCHECK_T( d ) HostCheckT( d )
+#else
+#define HOSTCHECK_V( d, what ) ( (void)0 )
+#define HOSTCHECK_T( d ) ( (void)0 )
+#endif
+
 static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last )
 {
 	const Attrib &a = s_attr[loc];
@@ -1175,6 +1389,7 @@ static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last
 		if ( !za ) return false;
 		d[0] = (uint32_t)za; d[1] = (uint32_t)( za >> 32 & 0xFFFF ); d[2] = 16;
 		d[3] = SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 );
+		HOSTCHECK_V( d, "constant vertex attribute" );
 		return true;
 	}
 	int size = a.size;
@@ -1235,6 +1450,7 @@ static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last
 	d[1] = (uint32_t)( va >> 32 & 0xFFFF ) | ( stride << 16 );
 	d[2] = recs;
 	d[3] = sel | ( nfmt << 12 ) | ( dfmt << 15 );
+	HOSTCHECK_V( d, a.buffer ? "vertex buffer" : "client vertex array" );
 	return true;
 }
 
@@ -1279,6 +1495,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			uint64_t a = (uint64_t)(uintptr_t)cbMem;
 			v[0] = (uint32_t)a; v[1] = (uint32_t)( a >> 32 & 0xFFFF ); v[2] = (uint32_t)cbSize;
 			v[3] = SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 ); n = 4;
+			HOSTCHECK_V( v, "constant buffer" );
 		}
 		else if ( type == 0x00 || type == 0x01 )
 		{
@@ -1286,7 +1503,9 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			Texture *t = TexOf( s_bound2D[unit & 31] );
 			if ( !t || !t->mem ) t = &s_whiteTex;
 			if ( s_unitNot2D[unit & 31] ) t = &s_blackTex;
-			if ( type == 0x00 ) { TSharp( v, t ); n = 8; }
+			if ( !TexFitsMemory( t ) ) t = &s_whiteTex;
+			t->usedFrame = s_frameNo;
+			if ( type == 0x00 ) { TSharp( v, t ); n = 8; HOSTCHECK_T( v ); }
 			else
 			{
 				GLuint so = s_boundSampler[unit & 31];
@@ -1315,7 +1534,7 @@ static uint32_t PrimType( GLenum mode )
 	return 4;
 }
 
-static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, const void *indices, GLint baseVertex, GLint first )
+static void DrawOnce( GLenum mode, GLsizei count, bool indexed, GLenum itype, const void *indices, GLint baseVertex, GLint first )
 {
 	if ( mode > GL_TRIANGLE_FAN ) { GlError( GL_INVALID_ENUM ); return; }
 	if ( indexed && itype != GL_UNSIGNED_BYTE && itype != GL_UNSIGNED_SHORT && itype != GL_UNSIGNED_INT ) { GlError( GL_INVALID_ENUM ); return; }
@@ -1327,7 +1546,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	Target t;
 	if ( !vs || !ps ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( !GetTarget( s_drawFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
-	if ( !CmdRoom( 600 ) ) return;
+	if ( !FrameRoom( 600, 16384 ) ) return;
 	GLuint ibName = s_boundBuffer[1];
 	bool stagedIndices = false;
 	if ( indexed && itype == GL_UNSIGNED_BYTE )
@@ -1439,6 +1658,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 			uint32_t *d = tab + 4 * n;									// V# буфера индексов
 			d[0] = (uint32_t)emuIa; d[1] = (uint32_t)( emuIa >> 32 & 0xFFFF );
 			d[2] = emuBytes; d[3] = SEL_RGBA | ( 4u << 12 ) | ( 4u << 15 );	// 32 бита, UINT (для ushort/dword без формата)
+			HOSTCHECK_V( d, "index buffer" );
 			n++;
 		}
 		vtab = Upload( tab, 16 * n, 16 );
@@ -1470,6 +1690,29 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	*s_cmd++ = Pkt3( 0x2F, 1 ); *s_cmd++ = 1;					// NUM_INSTANCES
 	*s_cmd++ = Pkt3( 0x2D, 2 ); *s_cmd++ = (uint32_t)count; *s_cmd++ = 2;	// DRAW_INDEX_AUTO
 	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
+	s_frameDraws++;
+}
+
+// A draw whose data didn't fit in what is left of the upload arena is tried once more
+// after a frame split (the first try only left register writes behind, which the new
+// submission sets again).
+static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, const void *indices, GLint baseVertex, GLint first )
+{
+	s_uploadFull = false;
+	DrawOnce( mode, count, indexed, itype, indices, baseVertex, first );
+	if ( !s_uploadFull ) return;
+	s_uploadFull = false;
+	if ( s_uploadOff > 0 && SplitFrame( "upload memory" ) )
+		DrawOnce( mode, count, indexed, itype, indices, baseVertex, first );
+	else
+		s_uploadFull = true;
+	if ( s_uploadFull )
+	{
+		s_uploadFull = false;
+		static int s_said;
+		if ( s_said++ < 5 ) ps4glLog( "ps4gl: a draw of %d vertices needs more upload memory than a frame has: skipped", (int)count );
+		GlError( GL_OUT_OF_MEMORY );
+	}
 }
 
 // ---- перенос (glBlitFramebuffer): прямоугольник с текстурой ----
@@ -1516,7 +1759,7 @@ static void DoBlit( GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint
 	Texture *src = it->second.colorRb ? ( s_rbs.count( it->second.color ) ? s_rbs[it->second.color] : NULL ) : TexOf( it->second.color );
 	Target t;
 	if ( !src || !src->mem || !GetTarget( s_drawFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
-	if ( !CmdRoom( 600 ) ) return;
+	if ( !FrameRoom( 600, 4096 ) ) return;
 	BlitTexture( src, t, sx0, sy0, sx1, sy1, dx0 * t.scale, dy0 * t.scale, dx1 * t.scale, dy1 * t.scale, filter );
 	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
 }
@@ -1544,7 +1787,7 @@ static void ResolveSupersampling()
 static void DoClear( GLbitfield mask )
 {
 	Target t;
-	if ( !GetTarget( s_drawFbo, t ) || !CmdRoom( 4096 ) ) return;
+	if ( !GetTarget( s_drawFbo, t ) || !FrameRoom( 4096, 4096 ) ) return;
 	bool doColor = ( mask & GL_COLOR_BUFFER_BIT ) != 0, doDepth = ( mask & GL_DEPTH_BUFFER_BIT ) && t.depth;
 	// буфер глубины другого размера, чем цель: прямоугольник накроет его не целиком — заливаем DMA
 	if ( doDepth && ( t.dpitch > t.pitch + 64 || t.drows > t.rows + 64 || t.dpitch < t.w || t.drows < t.h ) )
@@ -1603,10 +1846,19 @@ static void DrawInit()
 {
 	s_enabled[GL_DITHER] = GL_TRUE;
 	for ( int i = 0; i < 2; i++ ) s_upload[i] = (uint8_t *)GpuAlloc( UPLOAD_BYTES, 0x10000 );
+#ifdef PS4GL_HOSTCHECK
+	if ( const char *kb = getenv( "PS4GL_SPLIT_KB" ) )
+	{
+		s_uploadLimit = std::min( UPLOAD_BYTES, (size_t)atoi( kb ) << 10 );
+		s_cmdLimitDwords = std::min( DCB_BYTES / 4, ( (size_t)atoi( kb ) << 10 ) / 4 + 4096 );
+		ps4glLog( "ps4gl: host test: frames split at %llu KiB of uploads, %llu KiB of commands",
+		          (unsigned long long)( s_uploadLimit >> 10 ), (unsigned long long)( s_cmdLimitDwords >> 8 ) );
+	}
+#endif
 	s_blitVs = GpuCopy( g_blitVs, sizeof( g_blitVs ) );
 	s_blitPs = GpuCopy( g_blitPs, sizeof( g_blitPs ) );
 	s_clearPs = GpuCopy( g_clearPs, sizeof( g_clearPs ) );
-	s_whiteTex.w = s_whiteTex.h = 1; s_whiteTex.pitch = 64; s_whiteTex.rows = 8; s_whiteTex.bpe = 4;
+	s_whiteTex.w = s_whiteTex.h = 1; s_whiteTex.pitch = 64; s_whiteTex.rows = 8; s_whiteTex.bpe = 4; s_whiteTex.bytes = 64 * 8 * 4;
 	s_whiteTex.sel = SEL_RGBA;			// без этого все каналы = 0 (прозрачно-чёрная «белая» заглушка)
 	s_blackTex = s_whiteTex;
 	s_blackTex.mem = GpuAlloc( 64 * 8 * 4, 0x10000 );
@@ -1731,7 +1983,7 @@ void glBindTexture( GLenum target, GLuint tex )
 		if ( target != GL_TEXTURE_2D ) { if ( tex ) s_unitNot2D[s_activeUnit & 31] = true; return; }	// кубы и 3D — позже
 	s_bound2D[s_activeUnit & 31] = tex;
 	if ( tex ) s_unitNot2D[s_activeUnit & 31] = false;
-	if ( tex && !s_textures.count( tex ) ) s_textures[tex] = new Texture();
+	if ( tex && !s_textures.count( tex ) ) { s_textures[tex] = new Texture(); s_textureCount++; }
 }
 void glBindVertexArray( GLuint id )
 {
@@ -1845,7 +2097,8 @@ static int CompressedKind( GLenum ifmt )
 // распаковать прямоугольник блоков в текстуру RGBA8 (x0, y0 — в пикселях, кратны 4)
 static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, const uint8_t *src, size_t size, int level = 0 )
 {
-	if ( level < 0 || level >= t->levels ) return;
+	if ( level < 0 || level >= t->levels || !t->mem ) return;
+	TexBeforeCpuWrite( t, level == 0 && x0 == 0 && y0 == 0 && w >= t->w && h >= t->h );
 	uint8_t *dstBase = (uint8_t *)t->mem + t->mipOff[level];
 	int dPitch = t->mipPitch[level], dW = t->mipW[level], dH = t->mipH[level];
 	int bw = ( w + 3 ) / 4, bh = ( h + 3 ) / 4, bb = kind == 1 ? 8 : 16;
@@ -1947,7 +2200,7 @@ void glCopyTexSubImage2D( GLenum target, GLint level, GLint dx, GLint dy, GLint 
 	     dx > tex->mipW[level] - w || dy > tex->mipH[level] - h ) { GlError( GL_INVALID_VALUE ); return; }
 	Target read, dst;
 	if ( !GetTarget( s_readFbo, read ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
-	if ( !w || !h || !CmdRoom( 600 ) ) return;
+	if ( !w || !h || !FrameRoom( 600, 4096 ) ) return;
 	Texture src;
 	if ( s_readFbo )
 	{
@@ -1988,7 +2241,14 @@ void glCopyTexImage2D( GLenum target, GLint level, GLenum fmt, GLint x, GLint y,
 	{
 		TexChooseFormat( t, fmt, GL_RGBA, GL_UNSIGNED_BYTE );
 		t->compressedFormat = 0;
-		if ( !w || !h ) { t->w = t->mipW[0] = w; t->h = t->mipH[0] = h; return; }
+		if ( !w || !h )
+		{
+			// an empty image: no memory (drawn as the white texture), never a T# of width 0
+			if ( t->mem ) GpuFreeLater( t->mem, t->bytes );
+			t->mem = NULL; t->bytes = 0; t->levels = 1;
+			t->w = t->mipW[0] = w; t->h = t->mipH[0] = h;
+			return;
+		}
 		if ( !TexAlloc( t, w, h ) ) return;
 		if ( fmt == GL_RGB ) t->sel = (SEL_RGBA & 0x1FF) | (1u << 9);
 		else if ( fmt == GL_ALPHA ) t->sel = 7u << 9;
@@ -2027,8 +2287,11 @@ void glDeleteBuffers( GLsizei n, const GLuint *ids )
 	for ( GLsizei i = 0; i < n; i++ )
 	{
 		Buffer *b = FindBuffer( ids[i] );
-		if ( b && b->data ) { GpuFreeLater( b->data, b->size ? b->size : 4 ); b->data = NULL; b->size = 0; }
-		if ( !ids[i] ) continue;
+		if ( !b || b->deleted ) continue;				// 0, a name never made, or deleted twice
+		if ( b->data ) GpuFreeLater( b->data, b->size ? b->size : 4 );
+		*b = Buffer();
+		b->deleted = true;
+		s_freeBufferNames.push_back( ids[i] );
 		// удалённый буфер отвязывается от текущих привязок и от текущего VAO
 		for ( GLuint &bound : s_boundBuffer ) if ( bound == ids[i] ) bound = 0;
 		for ( Attrib &a : s_attr ) if ( a.buffer == ids[i] ) { a.buffer = 0; a.offset = 0; }
@@ -2075,6 +2338,7 @@ void glDeleteTextures( GLsizei n, const GLuint *ids )
 		if ( it->second->mem ) GpuFreeLater( it->second->mem, it->second->bytes );
 		delete it->second;
 		s_textures.erase( it );
+		s_textureCount--;
 		for ( int u = 0; u < 32; u++ ) if ( s_bound2D[u] == ids[i] ) s_bound2D[u] = 0;
 	}
 }
@@ -2134,14 +2398,23 @@ static void GenNames( GLsizei n, GLuint *ids )
 	if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	for ( GLsizei i = 0; i < n; i++ ) ids[i] = NewName();
 }
-static GLuint s_nextBuffer = 1;	// свой счётчик: номер буфера = место в s_buffers
 void glGenBuffers( GLsizei n, GLuint *ids )
 {
-		if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	for ( GLsizei i = 0; i < n; i++ )
 	{
-		if ( s_nextBuffer >= 65536 ) { ps4glLog( "ps4gl: more than 65535 buffers" ); ids[i] = 0; continue; }
-		ids[i] = s_nextBuffer++;
+		// a deleted name only comes back after 1024 others were deleted: a stale
+		// reference (another VAO's attribute) then rarely meets a new buffer
+		if ( s_freeBufferNames.size() > 1024 )
+		{
+			ids[i] = s_freeBufferNames.front();
+			s_freeBufferNames.pop_front();
+			s_buffers[ids[i]] = Buffer();
+			continue;
+		}
+		if ( s_buffers.size() >= 0x7FFFFFFF ) { GlError( GL_OUT_OF_MEMORY ); ids[i] = 0; continue; }
+		ids[i] = (GLuint)s_buffers.size();
+		s_buffers.push_back( Buffer() );
 	}
 }
 void glGenFramebuffers( GLsizei n, GLuint *ids ) { GenNames( n, ids ); }
@@ -2318,7 +2591,7 @@ void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty
 	const int x0 = x > 0 ? x : 0, y0 = y > 0 ? y : 0;
 	const int x1 = (int64_t)x + w < appW ? x + w : appW, y1 = (int64_t)y + h < appH ? y + h : appH;
 	if ( x0 >= x1 || y0 >= y1 ) return;
-	if ( !CmdRoom( 1024 ) ) return;
+	if ( !FrameRoom( 1024, 0 ) ) return;
 	if ( !SubmitAndWait() ) { GlError( GL_OUT_OF_MEMORY ); return; }
 	const int n = x1 - x0;
 	const size_t srcRow = (size_t)n * s * 4;
@@ -2568,6 +2841,7 @@ void glGenerateMipmap( GLenum target )
 {
 	Texture *t = BoundTex( target );
 	if ( !t || !t->mem || t->bpe != 4 || t->block != 1 ) return;
+	TexBeforeCpuWrite( t, false );
 	for ( int l = 1; l < t->sampleLevels; l++ )
 	{
 		const uint8_t *src = (const uint8_t *)t->mem + t->mipOff[l - 1];
