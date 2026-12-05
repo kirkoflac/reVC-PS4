@@ -34,6 +34,17 @@ ifneq ($(VULKAN_SDK),)
   TITLE_ID := RVVK00002
   CONTENT_ID := IV0000-RVVK00002_00-REVCVULKANTEST00
 endif
+# GAME_CATEGORY=1: the same game installed as a game (CATEGORY gd) rather
+# than an application (gde), under its own title ID so both can be installed.
+# A test: early builds as gd got no display from Piglet on hardware
+SFO_CATEGORY := gde
+ifeq ($(GAME_CATEGORY),1)
+  VARIANT := $(VARIANT)-game
+  SFO_CATEGORY := gd
+  TITLE := reVC (game mode test)
+  TITLE_ID := REVC00002
+  CONTENT_ID := IV0000-REVC00002_00-REVCPS4GAMEMODE0
+endif
 OBJDIR    := $(CURDIR)/build/$(VARIANT)/obj
 STAGE     := $(CURDIR)/build/$(VARIANT)/pkg
 ELF       := $(CURDIR)/build/$(VARIANT)/revc.elf
@@ -153,7 +164,7 @@ GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo un
 GIT_DIRTY := $(shell git -C $(ROOT) diff --quiet HEAD -- src ps4/Makefile 2>/dev/null || echo +)
 $(OBJDIR)/GitSHA1.o: FORCE
 	@mkdir -p $(OBJDIR)
-	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) gde attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER) pglconfig $(PIGLET_CONFIG)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
+	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER) pglconfig $(PIGLET_CONFIG)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
 	@$(CXX) $(CXX_STD) $(GAME_FLAGS) -c $(OBJDIR)/GitSHA1.cpp -o $@
 FORCE:
 
@@ -200,7 +211,7 @@ $(STAGE)/sce_sys/param.sfo: Makefile
 	@$(PKGTOOL) sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1 >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value $(SFO_ATTRIBUTE) >/dev/null
-	@$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde' >/dev/null
+	@$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value '$(SFO_CATEGORY)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)' >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0 >/dev/null
 	@$(PKGTOOL) sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value 'obs' >/dev/null
