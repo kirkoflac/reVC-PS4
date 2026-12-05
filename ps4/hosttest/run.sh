@@ -9,7 +9,11 @@
 set -e
 binary=revc-host
 # Zink needs a window-system EGL platform on this host.
-if [ "${HOST_NATIVE_VULKAN:-0}" = 1 ]; then
+if [ "${HOST_GNM:-0}" = 1 ]; then
+	# the GNM build's driver over host_gnm.cpp (make HOST_GNM=1): draws nothing
+	binary=revc-host-gnm
+	video_driver=offscreen
+elif [ "${HOST_NATIVE_VULKAN:-0}" = 1 ]; then
 	binary=revc-host-vulkan
 	video_driver=${SDL_VIDEODRIVER:-wayland}
 elif [ "${HOST_ZINK:-0}" = 1 ]; then

@@ -91,6 +91,10 @@ static bool s_noMips;		// /data/ps4gl/nomips.txt: sample level 0 only (if mips l
 // arena is reused only after the GPU signalled the end of that frame (s_frameDone).
 static uint8_t *s_upload[2];
 static const size_t UPLOAD_BYTES = 48u << 20;
+// how much of the arena and of the command buffer a frame may use before it is split:
+// all of it, except in the host test (PS4GL_HOSTCHECK: PS4GL_SPLIT_KB=n, to make
+// the frame split happen all the time)
+static size_t s_uploadLimit = UPLOAD_BYTES, s_cmdLimitDwords = DCB_BYTES / 4;
 static size_t s_uploadOff;
 static bool s_uploadFull;								// an Upload failed since this was cleared
 
@@ -711,7 +715,7 @@ static void FlushCaches()
 static void *Upload( const void *src, size_t bytes, size_t align = 256 )
 {
 	size_t o = ( s_uploadOff + align - 1 ) & ~( align - 1 );
-	if ( o > UPLOAD_BYTES || bytes > UPLOAD_BYTES - o )
+	if ( o > s_uploadLimit || bytes > s_uploadLimit - o )
 	{
 		s_uploadFull = true;		// the caller splits the frame and tries again (DrawCommon)
 		return NULL;
@@ -801,10 +805,10 @@ static bool SplitFrame( const char *why )
 static bool FrameRoom( size_t dwords, size_t bytes )
 {
 	const size_t cmdUsed = (size_t)( s_cmd - s_dcb[s_back] );
-	const bool cmdOk = cmdUsed + dwords + 1024 < DCB_BYTES / 4;
-	const bool upOk = s_uploadOff + bytes + 1024 <= UPLOAD_BYTES;
+	const bool cmdOk = cmdUsed + dwords + 1024 < s_cmdLimitDwords;
+	const bool upOk = s_uploadOff + bytes + 1024 <= s_uploadLimit;
 	if ( cmdOk && upOk ) return true;
-	if ( dwords + 2048 + 512 >= DCB_BYTES / 4 || bytes + 1024 > UPLOAD_BYTES )
+	if ( dwords + 2048 + 512 >= s_cmdLimitDwords || bytes + 1024 > s_uploadLimit )
 	{
 		GlError( GL_OUT_OF_MEMORY );
 		return false;
@@ -1299,6 +1303,61 @@ static void EmitTargetState( const Target &t, bool useGlState )
 struct CurrentAttrib { GLfloat v[4] = { 0, 0, 0, 1 }; };
 static CurrentAttrib s_currentAttrib[16];
 
+#ifdef PS4GL_HOSTCHECK
+// ps4/hosttest (HOST_GNM=1): every address the GPU would touch is checked against the
+// live video memory: inside the pool, and no part of it free.
+extern "C" void PS4_Log( const char *fmt, ... );
+extern "C" int ps4glHostCheckRange( uint64_t addr, uint64_t bytes )
+{
+	if ( addr < (uintptr_t)s_pool || bytes > (uint64_t)( s_poolEnd - s_pool ) || addr + bytes > (uintptr_t)s_poolEnd ) return 0;
+	auto it = s_free.lower_bound( (uintptr_t)( addr + bytes ) );
+	if ( it == s_free.begin() ) return 1;
+	--it;
+	return it->first + it->second <= addr ? 1 : 0;
+}
+static long s_hostProblems;
+static void HostProblem( const char *what, uint64_t a, uint64_t n )
+{
+	if ( s_hostProblems++ < 200 )
+		PS4_Log( "[gnmcheck] frame %d draw %d: %s: 0x%llx + %llu bytes is not inside live video memory", s_frameNo, s_frameDraws,
+		         what, (unsigned long long)a, (unsigned long long)n );
+}
+static void HostCheckV( const uint32_t *d, const char *what )
+{
+	static const uint8_t elem[16] = { 0, 1, 2, 2, 4, 4, 4, 4, 4, 4, 4, 8, 8, 12, 16, 0 };
+	uint64_t a = d[0] | ( (uint64_t)( d[1] & 0xFFFF ) << 32 );
+	uint64_t stride = ( d[1] >> 16 ) & 0x3FFF, recs = d[2], e = elem[( d[3] >> 15 ) & 15];
+	uint64_t n = stride ? ( recs ? ( recs - 1 ) * stride + ( e ? e : stride ) : 0 ) : recs;
+	if ( n && !ps4glHostCheckRange( a, n ) ) HostProblem( what, a, n );
+}
+static void HostCheckT( const uint32_t *d )
+{
+	uint64_t a = ( (uint64_t)d[0] << 8 ) | ( (uint64_t)( d[1] & 0xFF ) << 40 );
+	uint32_t dfmt = ( d[1] >> 20 ) & 63;
+	int bpe = dfmt == 10 || dfmt == 4 || dfmt == 5 ? 4 : dfmt == 12 || dfmt == 11 || dfmt == 35 ? 8 :
+	          dfmt == 14 || dfmt == 36 || dfmt == 37 ? 16 : dfmt == 2 || dfmt == 3 ? 2 : 1;
+	int block = dfmt >= 35 && dfmt <= 37 ? 4 : 1;
+	int w = ( d[2] & 0x3FFF ) + 1, h = ( ( d[2] >> 14 ) & 0x3FFF ) + 1, pitch = ( ( d[4] >> 13 ) & 0x3FFF ) + 1;
+	int last = ( d[3] >> 16 ) & 15;
+	if ( w > pitch ) HostProblem( "texture wider than its pitch", a, 0 );
+	// level 0, then the levels as the linear-aligned layout puts them (each 256-aligned)
+	uint64_t n = (uint64_t)( pitch / block ) * ( ( h + block - 1 ) / block ) * bpe;
+	const int pitchAlign = std::max( 8, 64 / bpe );
+	for ( int l = 1; l <= last; l++ )
+	{
+		int wl = std::max( 1, w >> l ), hl = std::max( 1, h >> l );
+		n = ( n + 255 ) & ~(uint64_t)255;
+		n += (uint64_t)( ( wl + pitchAlign - 1 ) / pitchAlign * pitchAlign ) * hl * bpe;
+	}
+	if ( !ps4glHostCheckRange( a, n ) ) HostProblem( "texture", a, n );
+}
+#define HOSTCHECK_V( d, what ) HostCheckV( d, what )
+#define HOSTCHECK_T( d ) HostCheckT( d )
+#else
+#define HOSTCHECK_V( d, what ) ( (void)0 )
+#define HOSTCHECK_T( d ) ( (void)0 )
+#endif
+
 static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last )
 {
 	const Attrib &a = s_attr[loc];
@@ -1308,6 +1367,7 @@ static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last
 		if ( !za ) return false;
 		d[0] = (uint32_t)za; d[1] = (uint32_t)( za >> 32 & 0xFFFF ); d[2] = 16;
 		d[3] = SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 );
+		HOSTCHECK_V( d, "constant vertex attribute" );
 		return true;
 	}
 	int size = a.size;
@@ -1368,6 +1428,7 @@ static bool VSharpAttrib( uint32_t *d, GLuint loc, uint32_t first, uint32_t last
 	d[1] = (uint32_t)( va >> 32 & 0xFFFF ) | ( stride << 16 );
 	d[2] = recs;
 	d[3] = sel | ( nfmt << 12 ) | ( dfmt << 15 );
+	HOSTCHECK_V( d, a.buffer ? "vertex buffer" : "client vertex array" );
 	return true;
 }
 
@@ -1412,6 +1473,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			uint64_t a = (uint64_t)(uintptr_t)cbMem;
 			v[0] = (uint32_t)a; v[1] = (uint32_t)( a >> 32 & 0xFFFF ); v[2] = (uint32_t)cbSize;
 			v[3] = SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 ); n = 4;
+			HOSTCHECK_V( v, "constant buffer" );
 		}
 		else if ( type == 0x00 || type == 0x01 )
 		{
@@ -1420,7 +1482,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			if ( !t || !t->mem ) t = &s_whiteTex;
 			if ( s_unitNot2D[unit & 31] ) t = &s_blackTex;
 			if ( !TexFitsMemory( t ) ) t = &s_whiteTex;
-			if ( type == 0x00 ) { TSharp( v, t ); n = 8; }
+			if ( type == 0x00 ) { TSharp( v, t ); n = 8; HOSTCHECK_T( v ); }
 			else
 			{
 				GLuint so = s_boundSampler[unit & 31];
@@ -1573,6 +1635,7 @@ static void DrawOnce( GLenum mode, GLsizei count, bool indexed, GLenum itype, co
 			uint32_t *d = tab + 4 * n;									// V# буфера индексов
 			d[0] = (uint32_t)emuIa; d[1] = (uint32_t)( emuIa >> 32 & 0xFFFF );
 			d[2] = emuBytes; d[3] = SEL_RGBA | ( 4u << 12 ) | ( 4u << 15 );	// 32 бита, UINT (для ushort/dword без формата)
+			HOSTCHECK_V( d, "index buffer" );
 			n++;
 		}
 		vtab = Upload( tab, 16 * n, 16 );
@@ -1760,6 +1823,15 @@ static void DrawInit()
 {
 	s_enabled[GL_DITHER] = GL_TRUE;
 	for ( int i = 0; i < 2; i++ ) s_upload[i] = (uint8_t *)GpuAlloc( UPLOAD_BYTES, 0x10000 );
+#ifdef PS4GL_HOSTCHECK
+	if ( const char *kb = getenv( "PS4GL_SPLIT_KB" ) )
+	{
+		s_uploadLimit = std::min( UPLOAD_BYTES, (size_t)atoi( kb ) << 10 );
+		s_cmdLimitDwords = std::min( DCB_BYTES / 4, ( (size_t)atoi( kb ) << 10 ) / 4 + 4096 );
+		ps4glLog( "ps4gl: host test: frames split at %llu KiB of uploads, %llu KiB of commands",
+		          (unsigned long long)( s_uploadLimit >> 10 ), (unsigned long long)( s_cmdLimitDwords >> 8 ) );
+	}
+#endif
 	s_blitVs = GpuCopy( g_blitVs, sizeof( g_blitVs ) );
 	s_blitPs = GpuCopy( g_blitPs, sizeof( g_blitPs ) );
 	s_clearPs = GpuCopy( g_clearPs, sizeof( g_clearPs ) );
