@@ -43,6 +43,7 @@ cd "$D/reVC"
 # the intro video only with HOST_INTRO=1
 [ -n "$HOST_INTRO" ] || touch "$D/reVC/nointro.txt"
 [ -z "$HOST_RENDER1080P" ] || touch "$D/reVC/render1080p.txt"
+[ -z "$HOST_NOFXAA" ] || touch "$D/reVC/nofxaa.txt"
 [ -n "$HOST_AUDIO_MARKER" ] && printf "crashed\n%s\n" "$([ "$HOST_AUDIO_MARKER" = old ] && echo other-build || echo hosttest)" > "$D/reVC/audio_start_crashed.txt"
 exec env ALSOFT_CONF="$D/alsoft.conf" SDL_VIDEODRIVER="$video_driver" HOST_SHOTDIR="$HERE/build/shots" \
 	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 "$@" "$HERE/build/$binary"

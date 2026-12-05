@@ -73,6 +73,14 @@ static mspace      s_dl;   /* fallback, when s_mspace couldn't be created */
  * and the system dialogs (on hardware, with 640 MB to 1.25 GB:
  * eglGetDisplay gave no display and sceMsgDialogInitialize crashed). */
 static const size_t s_trySizes[] = {
+#ifdef PS4_GNM
+	/* the GNM build runs as a game (~4.5 GB of direct memory); PS4GL_GNM
+	 * takes its own 1 GiB video pool after this (ps4glInit(0)). The driver's
+	 * own heap (ps4/gnm/src/ps4gl_heap.c) isn't linked: this one is malloc */
+	0x40000000ULL, /* 1 GB */
+	0x20000000ULL, /* 512 MB */
+	0x10000000ULL, /* 256 MB */
+#endif
 #ifdef REVC_PS4_VULKAN
 	0x10000000ULL, /* 256 MB, including RADV's CPU-side allocations */
 #endif

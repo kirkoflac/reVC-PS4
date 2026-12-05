@@ -727,7 +727,11 @@ GameThread(void *onMain)
 		PS4_Exit(0);
 	if(!gl){
 		char msg[1024];
+#ifdef PS4_GNM
+		snprintf(msg, sizeof(msg), "The graphics driver (PS4GL_GNM) couldn't be started.\n\n%s", PS4GL_GetError());
+#else
 		snprintf(msg, sizeof(msg), "The PS4's graphics driver (Piglet) couldn't be started.\n\n%s", PS4GL_GetError());
+#endif
 		PS4_FatalError("Graphics error", msg);
 	}
 	if(!PS4GL_HaveShaderCompiler())

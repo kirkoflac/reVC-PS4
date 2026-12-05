@@ -4,6 +4,8 @@
 #
 #   make -C ps4            -> ps4/IV0000-REVC00001_00-REVCPS4000000000.pkg
 #   make -C ps4 DEBUG=1    debug build (-O0 -g, asserts)
+#   make -C ps4 GNM=1      runs as a game (CATEGORY gd) on PS4GL_GNM instead of
+#                          Piglet -> ps4/IV0000-REVC00004_00-REVCPS4GNM000000.pkg
 #   make -C ps4 clean
 #
 # Needs: clang + ld.lld (LLVM), the OpenOrbis PS4 toolchain (OO_PS4_TOOLCHAIN),
@@ -47,6 +49,24 @@ ifeq ($(GAME_CATEGORY),1)
   TITLE_ID := REVC00002
   CONTENT_ID := IV0000-REVC00002_00-REVCPS4GAMEMODE0
 endif
+# GNM=1: PS4GL_GNM (ps4/gnm: a GLES2-style driver on GNM, MIT) instead of
+# Piglet, so the game runs as a game (CATEGORY gd: ~4.5 GB of memory; Piglet
+# gives no EGL display there). Shaders are precompiled on the PC
+# (ps4/gnm/revc, ps4/gnm/README.md) and built into the eboot. Signed and
+# described as PS4GL_GNM's cube sample, which ran on hardware as a game:
+# PAID 0x3800000000000011, ATTRIBUTE 0x800000, SYSTEM_VER 0 (the authinfo
+# stays ours: the gd build d6897a86 started with it on hardware).
+GNM ?= 0
+ifeq ($(GNM),1)
+  ifneq ($(VULKAN_SDK),)
+    $(error GNM=1 and VULKAN_SDK don't go together)
+  endif
+  VARIANT := $(VARIANT)-gnm
+  SFO_CATEGORY := gd
+  TITLE := reVC (GNM)
+  TITLE_ID := REVC00004
+  CONTENT_ID := IV0000-REVC00004_00-REVCPS4GNM000000
+endif
 OBJDIR    := $(CURDIR)/build/$(VARIANT)/obj
 STAGE     := $(CURDIR)/build/$(VARIANT)/pkg
 ELF       := $(CURDIR)/build/$(VARIANT)/revc.elf
@@ -79,7 +99,12 @@ GAME_SRCS := $(filter-out \
   $(SRC)/core/CdStream.cpp $(SRC)/core/CdStream_posix.cpp \
   $(SRC)/audio/sampman_miles.cpp $(SRC)/audio/sampman_null.cpp \
   $(SRC)/extras/custompipes_d3d9.cpp, $(GAME_SRCS))
-PS4_SRCS  := $(wildcard $(SRC)/skel/ps4/*.cpp)
+# ps4_gl.cpp (Piglet) or ps4_gnm.cpp (PS4GL_GNM): the same API
+ifeq ($(GNM),1)
+PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gl.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
+else
+PS4_SRCS  := $(filter-out $(SRC)/skel/ps4/ps4_gnm.cpp,$(wildcard $(SRC)/skel/ps4/*.cpp))
+endif
 PS4_C_SRCS:= $(wildcard $(SRC)/skel/ps4/*.c)
 
 GAME_INCS := $(foreach d,$(GAME_DIRS),-I$(SRC)/$(d)) -I$(SRC)/skel/ps4 -I$(SRC)/audio/eax -I$(SRC)/extras/shaders
@@ -117,6 +142,17 @@ GAME_FLAGS  := $(COMMON_FLAGS) -I$(ROOT)/vendor/librw -I$(SRC) $(GAME_INCS) -I$(
 LIBS := -lc -lkernel -lc++ -lc++abi -lSceSysmodule -lSceSystemService -lSceUserService \
   -lScePad -lSceAudioOut -lScePigletv2VSH -lSceLibcInternal -lSceMsgDialog -lSceCommonDialog
 
+# GNM=1: the driver (ps4/gnm/src/ps4gl.cpp, unchanged; its ps4gl_heap.c is
+# NOT linked: it would be a second malloc beside ps4_mem.c's, which already
+# puts the heap on direct memory), the precompiled shaders, no Piglet
+GNM_DIR := $(ROOT)/ps4/gnm
+ifeq ($(GNM),1)
+  LIBRW_FLAGS += -DPS4_GNM -DLIBRW_PS4_GNM
+  GAME_FLAGS += -DPS4_GNM -DLIBRW_PS4_GNM -I$(GNM_DIR)/include
+  GNM_FLAGS := $(COMMON_FLAGS) -I$(GNM_DIR)/include -I$(GNM_DIR)/src
+  LIBS := $(filter-out -lScePigletv2VSH,$(LIBS)) -lSceVideoOut -lSceGnmDriver
+endif
+
 ifneq ($(VULKAN_SDK),)
 include $(CURDIR)/vulkan/renderer.mk
 endif
@@ -129,6 +165,11 @@ LIBRW_OBJS := $(foreach s,$(LIBRW_SRCS) $(LIBRW_C_SRCS),$(call obj,$(s)))
 GAME_OBJS  := $(foreach s,$(GAME_SRCS) $(PS4_SRCS) $(PS4_C_SRCS),$(call obj,$(s))) $(OBJDIR)/GitSHA1.o
 OAL_OBJS   := $(foreach s,$(OAL_SRCS) $(OAL_C_SRCS),$(call obj,$(s)))
 ALL_OBJS   := $(GAME_OBJS) $(LIBRW_OBJS) $(OAL_OBJS)
+ifeq ($(GNM),1)
+GNM_SHADERS_CPP := $(OBJDIR)/gnm_shaders.cpp
+GNM_OBJS := $(call obj,$(GNM_DIR)/src/ps4gl.cpp) $(OBJDIR)/gnm_shaders.o
+ALL_OBJS += $(GNM_OBJS)
+endif
 ifneq ($(VULKAN_SDK),)
 $(GAME_OBJS) $(LIBRW_OBJS): $(VULKAN_RW_STAMP)
 endif
@@ -162,11 +203,30 @@ $(foreach s,$(PS4_C_SRCS),$(eval $(call c_rule,$(s),$(GAME_FLAGS))))
 $(foreach s,$(OAL_SRCS),$(eval $(call cxx_rule,$(s),$(OAL_FLAGS))))
 $(foreach s,$(OAL_C_SRCS),$(eval $(call c_rule,$(s),$(OAL_FLAGS))))
 
+ifeq ($(GNM),1)
+$(eval $(call cxx_rule,$(GNM_DIR)/src/ps4gl.cpp,$(GNM_FLAGS)))
+# reVC's shaders, precompiled (ps4/gnm/revc/sb) and embedded, keyed by the
+# hash of their source (ps4/gnm/tools/revcshaders.py; no LLVM needed here)
+GNM_SHADER_FILES := $(wildcard $(GNM_DIR)/revc/src/*) $(wildcard $(GNM_DIR)/revc/sb/*.sb)
+$(GNM_SHADERS_CPP): $(GNM_SHADER_FILES) $(GNM_DIR)/tools/revcshaders.py
+	@mkdir -p $(dir $@)
+	@echo "  GEN $(notdir $@) ($(words $(wildcard $(GNM_DIR)/revc/sb/*.sb)) shaders)"
+	@python3 $(GNM_DIR)/tools/revcshaders.py embed $@
+$(OBJDIR)/gnm_shaders.o: $(GNM_SHADERS_CPP)
+	@$(CXX) $(CXX_STD) $(TARGET_FLAGS) -O1 -c $< -o $@
+endif
+
 GIT_SHA1 := $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo unknown)
 GIT_DIRTY := $(shell git -C $(ROOT) diff --quiet HEAD -- src ps4/Makefile 2>/dev/null || echo +)
+# the build stamp (the log's first line); the GNM build names its renderer
+ifeq ($(GNM),1)
+BUILD_STAMP = $(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) GNM (PS4GL_GNM, no Piglet) $(VARIANT) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER)
+else
+BUILD_STAMP = $(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER) pglconfig $(PIGLET_CONFIG)
+endif
 $(OBJDIR)/GitSHA1.o: FORCE
 	@mkdir -p $(OBJDIR)
-	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(GIT_SHA1)$(GIT_DIRTY) $(TITLE_ID) paid $(PAID) $(SFO_CATEGORY) attr $(SFO_ATTRIBUTE) sysver $(SFO_SYSTEM_VER) pglconfig $(PIGLET_CONFIG)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
+	@printf '#define GIT_SHA1 "%s"\nconst char* g_GIT_SHA1 = GIT_SHA1;\nextern "C" const char* g_PS4_BUILD = "%s %s";\n' '$(GIT_SHA1)' '$(BUILD_STAMP)' "$$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > $(OBJDIR)/GitSHA1.cpp
 	@$(CXX) $(CXX_STD) $(GAME_FLAGS) -c $(OBJDIR)/GitSHA1.cpp -o $@
 FORCE:
 
@@ -176,6 +236,11 @@ FORCE:
 WRAPS := fopen open stat lstat access opendir mkdir rmdir remove unlink rename chdir getcwd realpath
 ifneq ($(VULKAN_SDK),)
 WRAPS += pthread_once
+endif
+ifeq ($(GNM),1)
+# every glShaderSource (glad's and the direct callers') -> the precompiled
+# binary for that source (src/skel/ps4/ps4_gnm.cpp)
+WRAPS += glShaderSource
 endif
 $(ELF): $(ALL_OBJS)
 	@echo "  LD  $(notdir $@)"
@@ -191,9 +256,15 @@ $(ELF): $(ALL_OBJS)
 # ATTRIBUTE2, SYSTEM_VER 1020. With gd, then with ATTRIBUTE 0x42 /
 # ATTRIBUTE2 0x2 / SYSTEM_VER 0, Piglet's eglGetDisplay gave no display and
 # the message dialog crashed on hardware.
+ifeq ($(GNM),1)
+PAID ?= 0x3800000000000011
+SFO_ATTRIBUTE  := 8388608
+SFO_SYSTEM_VER := 0
+else
 PAID ?= 0x3800000000000035
 SFO_ATTRIBUTE  := 0
 SFO_SYSTEM_VER := 1020
+endif
 AUTHINFO := 000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 PKG_ASSETS := $(shell cd $(CURDIR)/pkg && find . -type f | sed 's|^\./||' | sort)
 GAMEFILES  := $(shell cd $(ROOT)/gamefiles && find . -type f ! -name 'gamecontrollerdb.txt' | sed 's|^\./||' | sort)

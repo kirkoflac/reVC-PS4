@@ -340,7 +340,12 @@ InitGL(void)
 	int w, h;
 	if(!PS4GL_Init(&w, &h))
 		return false;
+#ifdef PS4_GNM
+	// the firmware's texmap shader is Piglet's format: ours (precompiled)
+	if(!LoadOwnShader()){
+#else
 	if(!LoadTexmapShader() && !LoadOwnShader()){
+#endif
 		PS4_Log("[ui] no shader to draw with");
 		return false;
 	}
@@ -580,6 +585,11 @@ DrawSetupScreen(const PS4RootCheck *checks, int numChecks, bool shacc)
 	}
 	y += rows * (s_body.height + 4) + 24;
 
+#ifdef PS4_GNM
+	// (the GNM build's shaders are precompiled: nothing to show)
+	if(shacc){
+	}else
+#endif
 	if(shacc){
 		Text(s_body, x, y, "Shader compiler (libSceShaccVSH.sprx): found", kGreen);
 		y += s_body.height + 8;

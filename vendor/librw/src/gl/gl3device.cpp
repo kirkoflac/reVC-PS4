@@ -1303,6 +1303,16 @@ setFrameBuffer(Camera *cam)
 			}
 			natfb->fboMate = zbuf;
 			natzb->fboMate = fbuf;
+#ifdef LIBRW_PS4_GNM
+			// PS4GL_GNM: the small shadow targets (32x32, 64x64) go without
+			// depth, as they did on Piglet (which refused them), rather than
+			// relying on the driver's depth on tiny targets
+			if(natfb->fbo && (fbuf->width <= 64 || fbuf->height <= 64)){
+				static int loggedSmall;
+				if(loggedSmall++ < 4)
+					printf("[gl] render target %dx%d: without depth (GNM)\n", fbuf->width, fbuf->height);
+			}else
+#endif
 			if(natfb->fbo){
 				attachZbuffer(natzb->texid);
 #ifdef LIBRW_PS4
@@ -1941,6 +1951,9 @@ startPS4(void)
 	{
 		// what a missing vertex attribute reads (GL: 0,0,0,1)
 		GLfloat v[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+#ifdef LIBRW_PS4_GNM
+		if(glad_glGetVertexAttribfv)	// PS4GL_GNM may not have it
+#endif
 		glGetVertexAttribfv(ATTRIB_COLOR, GL_CURRENT_VERTEX_ATTRIB, v);
 		printf("[gl] default vertex colour %.2f %.2f %.2f %.2f\n", v[0], v[1], v[2], v[3]);
 	}
