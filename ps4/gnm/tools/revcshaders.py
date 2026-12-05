@@ -5,7 +5,7 @@ The GNM build (make -C ps4 GNM=1) can't compile GLSL on the console: every
 shader source reVC passes to glShaderSource is compiled here, on the PC, and
 embedded in the eboot, keyed by the FNV-1a 64 hash of the exact source text
 (the parts concatenated). src/skel/ps4/ps4_gnm.cpp looks the hash up and calls
-glShaderBinary; a source without a blob is a fatal error naming its hash.
+glShaderBinary; a missing source is dumped for diagnosis.
 
   ps4/gnm/revc/src/<hash>.vert|.frag   the sources, exactly as the game passes
                                        them (dumped by the host test)
@@ -15,14 +15,14 @@ glShaderBinary; a source without a blob is a fatal error naming its hash.
                                        folders into src/ (hash checked)
   revcshaders.py compile [--force]     src/ -> sb/ (needs LLVM 19/20 on PATH;
                                        only what's missing or older than its source)
-  revcshaders.py check                 every source has its blob (no LLVM needed)
+  revcshaders.py check                 all reachable GLES2 sources have matching blobs (no LLVM needed)
   revcshaders.py embed OUT.c           the C table the Makefile builds into the eboot
 
 Regenerating everything: ps4/gnm/tools/dump_revc_shaders.sh (see ps4/gnm/README.md).
 """
 from pathlib import Path
 import sbformat
-from shader_recipes import permutations
+from shader_recipes import GL, literals, permutations
 import glob
 import os
 import subprocess
@@ -79,9 +79,16 @@ def sb_path(h, ext):
     return os.path.join(SB, "%s.%s.sb" % (h, ext))
 
 
+def fallbacks():
+    directory = Path(GNM) / "revc/fallback"
+    return {"World": ("vert", (directory / "world.vert").read_bytes()),
+            "Screen": ("vert", literals(GL / "gl3device.cpp")["blitVS"].encode()),
+            "Flat": ("frag", (directory / "flat.frag").read_bytes())}
+
+
 def cmd_compile(force):
     os.makedirs(SB, exist_ok=True)
-    for ext, data in permutations():
+    for ext, data in (*permutations(), *fallbacks().values()):
         path = Path(SRC) / ("%016x.%s" % (fnv1a64(data), ext))
         if not path.exists():
             path.write_bytes(data)
@@ -112,7 +119,7 @@ def cmd_compile(force):
 def cmd_check():
     required = set(permutations())
     catalog = sources()
-    absent = required - {(ext, data) for _, ext, _, data in catalog}
+    absent = (required | set(fallbacks().values())) - {(ext, data) for _, ext, _, data in catalog}
     if absent:
         raise SystemExit("missing reachable sources: " + ", ".join(
             "%016x.%s" % (fnv1a64(data), ext) for ext, data in sorted(absent)))
@@ -147,6 +154,8 @@ def cmd_embed(out):
                  (h, 1 if ext == "frag" else 0, i, i, h, ext, len(data)))
     L.append("};")
     L.append('extern "C" const int g_PS4GnmNumShaders = %d;' % len(srcs))
+    for name, (_, data) in fallbacks().items():
+        L.append('extern "C" const uint64_t g_PS4Fallback%s = 0x%016xULL;' % (name, fnv1a64(data)))
     tmp = out + ".tmp"
     with open(tmp, "w") as f:
         f.write("\n".join(L) + "\n")

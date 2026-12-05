@@ -207,7 +207,7 @@ ifeq ($(GNM),1)
 $(eval $(call cxx_rule,$(GNM_DIR)/src/ps4gl.cpp,$(GNM_FLAGS)))
 # reVC's shaders, precompiled (ps4/gnm/revc/sb) and embedded, keyed by the
 # hash of their source (ps4/gnm/tools/revcshaders.py; no LLVM needed here)
-GNM_SHADER_FILES := $(wildcard $(GNM_DIR)/revc/src/*) $(wildcard $(GNM_DIR)/revc/sb/*.sb)
+GNM_SHADER_FILES := $(wildcard $(GNM_DIR)/revc/fallback/*) $(wildcard $(GNM_DIR)/revc/src/*) $(wildcard $(GNM_DIR)/revc/sb/*.sb)
 .PHONY: check-gnm-shaders
 check-gnm-shaders:
 	@python3 $(GNM_DIR)/tools/revcshaders.py check

@@ -13,7 +13,8 @@
 //    (ps4/gnm/tools/revcshaders.py, from ps4/gnm/revc) and loads it with
 //    glShaderBinary. Every caller (librw through glad, the set-up screen,
 //    the intro player, the present pass) goes through it. A source without
-//    a binary is a fatal error on screen naming its hash;
+//    a binary is dumped and receives a stage-compatible fallback after
+//    boot (the first multipart RenderWare program must load exactly);
 //  - the driver keeps its state in globals (no per-thread context): it is
 //    started on the main thread and used by the game thread, one at a time,
 //    so the context hand-off is nothing;
@@ -26,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "ps4gl.h"
 #include "ps4_platform.h"
@@ -50,6 +52,9 @@ DriverLog(const char *line)
 {
 	PS4_Log("[ps4gl] %s", line);
 }
+
+extern "C" const uint64_t g_PS4FallbackWorld, g_PS4FallbackScreen, g_PS4FallbackFlat;
+static bool s_loadingFirstCore, s_coreLinked;
 
 static void LogMissingFunctions(void);
 
@@ -132,7 +137,20 @@ TIMED(GLenum, glGetError, PS4_GL_GETERROR, 0, (void), ())
 TIMED(void, glGetIntegerv, PS4_GL_GETINTEGER, 0, (GLenum pname, GLint *data), (pname, data))
 TIMED(GLboolean, glIsEnabled, PS4_GL_GETINTEGER, 0, (GLenum cap), (cap))
 TIMED(void, glGetVertexAttribiv, PS4_GL_GETINTEGER, 0, (GLuint index, GLenum pname, GLint *params), (index, pname, params))
-TIMED(void, glLinkProgram, PS4_GL_COMPILELINK, 0, (GLuint program), (program))
+typedef void (*glLinkProgram_t)(GLuint);
+static glLinkProgram_t p_glLinkProgram;
+static void w_glLinkProgram(GLuint program)
+{
+	uint64_t t0 = PS4_PerfGLBegin();
+	p_glLinkProgram(program);
+	if(s_loadingFirstCore){
+		GLint linked = 0;
+		glGetProgramiv(program, GL_LINK_STATUS, &linked);
+		s_coreLinked = linked != 0;
+		s_loadingFirstCore = false;
+	}
+	PS4_PerfGLEnd(PS4_GL_COMPILELINK, t0, 0);
+}
 
 extern "C" void __wrap_glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length);
 
@@ -254,6 +272,25 @@ SourceExcerpt(char *out, size_t size, GLsizei count, const GLchar *const *string
 	out[len] = '\0';
 }
 
+static void
+DumpMissing(uint64_t hash, GLsizei count, const GLchar *const *parts, const GLint *length)
+{
+	char path[128];
+	snprintf(path, sizeof(path), PS4_DATA_DIR "/missing_%016llx.glsl", (unsigned long long)hash);
+	FILE *file = fopen(path, "wb");
+	bool ok = file != NULL;
+	if(file){
+		for(int i = 0; ok && i < count; i++){
+			if(!parts[i]) continue;
+			size_t n = length && length[i] >= 0 ? (size_t)length[i] : strlen(parts[i]);
+			ok = fwrite(parts[i], 1, n, file) == n;
+		}
+		if(fflush(file) || fsync(fileno(file))) ok = false;
+		if(fclose(file)) ok = false;
+	}
+	PS4_Log("[shader-miss] source=%s dump=%s", path, ok ? "ok" : "failed");
+}
+
 static bool s_inShaderError;
 
 extern "C" void
@@ -268,6 +305,20 @@ __wrap_glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
 	const char *stageName = stage ? "fragment" : "vertex";
 	uint64_t hash = SourceHash(count, string, length);
 	const PS4GnmShaderBlob *b = FindShader(hash, stage);
+	// Shader::create compiles both multipart stages and links synchronously
+	// through glad. Single-string setup, movie and present programs are optional.
+	bool core = count > 1;
+	if(core && !s_coreLinked) s_loadingFirstCore = true;
+	if(!b){
+		DumpMissing(hash, count, string, length);
+		uint64_t substitute = stage ? g_PS4FallbackFlat : core ? g_PS4FallbackWorld : g_PS4FallbackScreen;
+		bool fatal = core && !s_coreLinked;
+		PS4_Log("[shader-miss] hash=%016llx stage=%s action=%s fallback=%016llx",
+			(unsigned long long)hash, stageName, fatal ? "fatal-first-core" : "substitute",
+			(unsigned long long)(fatal ? 0 : substitute));
+		if(!fatal)
+			b = FindShader(substitute, stage);
+	}
 	char why[160];
 	why[0] = '\0';
 	if(b){
