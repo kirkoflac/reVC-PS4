@@ -20,6 +20,9 @@ glShaderBinary; a source without a blob is a fatal error naming its hash.
 
 Regenerating everything: ps4/gnm/tools/dump_revc_shaders.sh (see ps4/gnm/README.md).
 """
+from pathlib import Path
+import sbformat
+from shader_recipes import permutations
 import glob
 import os
 import subprocess
@@ -78,6 +81,10 @@ def sb_path(h, ext):
 
 def cmd_compile(force):
     os.makedirs(SB, exist_ok=True)
+    for ext, data in permutations():
+        path = Path(SRC) / ("%016x.%s" % (fnv1a64(data), ext))
+        if not path.exists():
+            path.write_bytes(data)
     srcs = sources()
     failed = []
     for h, ext, path, data in srcs:
@@ -103,10 +110,21 @@ def cmd_compile(force):
 
 
 def cmd_check():
-    missing = [path for h, ext, path, _ in sources() if not os.path.exists(sb_path(h, ext))]
-    if missing:
-        raise SystemExit("no shader binary for:\n  %s\nrun: python3 ps4/gnm/tools/revcshaders.py compile" %
-                         "\n  ".join(missing))
+    required = set(permutations())
+    catalog = sources()
+    absent = required - {(ext, data) for _, ext, _, data in catalog}
+    if absent:
+        raise SystemExit("missing reachable sources: " + ", ".join(
+            "%016x.%s" % (fnv1a64(data), ext) for ext, data in sorted(absent)))
+    for h, ext, _, data in catalog:
+        path = Path(sb_path(h, ext))
+        try:
+            blob = sbformat.parse_blob(path.read_bytes() + bytes(4))
+            if blob["src"] != data or blob["program"]["gnm"]["stype"] != (1 if ext == "vert" else 2):
+                raise ValueError("wrong source or stage")
+        except Exception as exc:
+            raise SystemExit(f"{path}: invalid or missing binary ({exc}); run revcshaders.py compile --force")
+    print(f"{len(required)} distinct reachable shader sources, {len(catalog)} embedded binaries")
 
 
 def cmd_embed(out):
