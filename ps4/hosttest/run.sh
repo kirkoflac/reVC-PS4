@@ -44,8 +44,6 @@ file = $D/sound.wav
 EOF
 cd "$D/reVC"
 # HOST_AUDIO_MARKER=1: the marker of a crashed start of this build (=old: of another build)
-# the intro video only with HOST_INTRO=1
-[ -n "$HOST_INTRO" ] || touch "$D/reVC/nointro.txt"
 [ -z "$HOST_RENDER1080P" ] || touch "$D/reVC/render1080p.txt"
 [ -z "$HOST_NOFXAA" ] || touch "$D/reVC/nofxaa.txt"
 [ -n "$HOST_AUDIO_MARKER" ] && printf "crashed\n%s\n" "$([ "$HOST_AUDIO_MARKER" = old ] && echo other-build || echo hosttest)" > "$D/reVC/audio_start_crashed.txt"

@@ -12,7 +12,7 @@
 //    its hash among the shader binaries built into the eboot
 //    (ps4/gnm/tools/revcshaders.py, from ps4/gnm/revc) and loads it with
 //    glShaderBinary. Every caller (librw through glad, the set-up screen,
-//    the intro player, the present pass) goes through it. A source without
+//    the present pass) goes through it. A source without
 //    a binary is dumped and receives a stage-compatible fallback after
 //    boot (the first multipart RenderWare program must load exactly);
 //  - the driver keeps its state in globals (no per-thread context): it is

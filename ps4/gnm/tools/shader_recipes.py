@@ -17,7 +17,7 @@ def literals(path):
 
 
 def screen_sources():
-    for path in (GL / "gl3device.cpp", SKEL / "ps4_ui.cpp", SKEL / "ps4_intro.cpp"):
+    for path in (GL / "gl3device.cpp", SKEL / "ps4_ui.cpp"):
         code = path.read_text()
         values = literals(path)
         # Direct one-part submissions, including FXAA and the setup UI.
@@ -26,7 +26,7 @@ def screen_sources():
             if name == "src":
                 continue  # forwarded by compileBlitShader or Compile below
             yield ("vert" if stages[shader] == "VERTEX" else "frag"), values[name].encode()
-        # The intro and the plain present pass use compilation helpers.
+        # The plain present pass uses a compilation helper.
         for stage, name in re.findall(r'(?:compileBlitShader|Compile)\(GL_(VERTEX|FRAGMENT)_SHADER,\s*(\w+)\)', code):
             yield ("vert" if stage == "VERTEX" else "frag"), values[name].encode()
 

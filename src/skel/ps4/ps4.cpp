@@ -751,7 +751,6 @@ GameThread(void *onMain)
 
 	PS4_Log("[main] game folder: %s", PS4_GetGameRoot());
 	PS4_LogFlush();
-	PS4_PlayIntro();
 	GameMain();
 	PS4_Exit(0);
 	return nil;

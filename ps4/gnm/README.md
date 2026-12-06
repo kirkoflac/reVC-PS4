@@ -20,13 +20,13 @@ Needs LLVM 19 or 20 (LLVM 23 needs scratch memory for these shaders):
 reVC's shader sources as compiled: the Linux test build with
 REVC_SHADERDUMP=<dir> (ps4/hosttest/run.sh <game> REVC_SHADERDUMP=<dir> ...).
 
-## reVC on PS4GL_GNM: `make -C ps4 GNM=1`
+## reVC on PS4GL_GNM: `make -C ps4` (the main build)
 
-Builds `ps4/IV0000-REVC00004_00-REVCPS4GNM000000.pkg`: reVC as a *game*
-(CATEGORY gd, title ID REVC00004, signed as PS4GL_GNM's cube sample: PAID
+Builds `ps4/IV0000-REVC00001_00-REVCPS4000000000.pkg`: reVC as a *game*
+(CATEGORY gd, title ID REVC00001, signed as PS4GL_GNM's cube sample: PAID
 0x3800000000000011, ATTRIBUTE 0x800000, SYSTEM_VER 0), rendering through the
-driver in `src/ps4gl.cpp` (unchanged upstream code) instead of Piglet. The
-normal build (`make -C ps4`, Piglet, gde) is not affected. The log's first
+driver in `src/ps4gl.cpp` instead of Piglet. The old Piglet build
+(`make -C ps4 GNM=0`, gde) is REVC00003. The log's first
 line says `GNM (PS4GL_GNM, no Piglet) release-gnm`.
 
 - `src/skel/ps4/ps4_gnm.cpp` replaces `ps4_gl.cpp` (same API): `ps4glInit(0)`
@@ -43,7 +43,7 @@ line says `GNM (PS4GL_GNM, no Piglet) release-gnm`.
   hashes the source text exactly as given (FNV-1a 64 of the parts
   concatenated), finds the precompiled binary for it and loads it with
   `glShaderBinary`. All callers go through it: librw (glad's pointer), the
-  present pass/FXAA, postfx, the set-up/error screen and the intro player. A
+  present pass/FXAA, postfx, the set-up/error screen. A
   hash miss writes the full source to /data/reVC/missing_<hash>.glsl. The
   first multipart RenderWare program requires an exact match. Other programs
   substitute a position-only vertex stage or a solid magenta fragment stage.
@@ -58,7 +58,7 @@ line says `GNM (PS4GL_GNM, no Piglet) release-gnm`.
     git add ps4/gnm/revc && make -C ps4 GNM=1
 
 It runs the Linux test build (`ps4/hosttest`) four times with
-`REVC_SHADERDUMP` (gameplay, intro, set-up screen, no FXAA), where
+`REVC_SHADERDUMP` (gameplay, set-up screen, no FXAA), where
 `host_gl.cpp` writes every source reaching `glShaderSource` as
 `<hash>.vert/.frag`, then `revcshaders.py import` and `compile`.
 `revcshaders.py check` reconstructs the GLES2 recipes directly from the game and checks the source

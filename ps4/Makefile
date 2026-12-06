@@ -1,11 +1,12 @@
 #---------------------------------------------------------------------------------
 # reVC-PS4 -- reVC (GTA Vice City) for PS4 homebrew (OpenOrbis toolchain),
-# rendered with librw's GL3 backend on Sony's Piglet (GLES 2.0) driver.
+# rendered with librw's GL3 backend on PS4GL_GNM (a GLES2-style driver on GNM),
+# installed as a game (CATEGORY gd).
 #
 #   make -C ps4            -> ps4/IV0000-REVC00001_00-REVCPS4000000000.pkg
 #   make -C ps4 DEBUG=1    debug build (-O0 -g, asserts)
-#   make -C ps4 GNM=1      runs as a game (CATEGORY gd) on PS4GL_GNM instead of
-#                          Piglet -> ps4/IV0000-REVC00004_00-REVCPS4GNM000000.pkg
+#   make -C ps4 GNM=0      the old build on Sony's Piglet, as an application
+#                          (CATEGORY gde) -> ps4/IV0000-REVC00003_00-REVCPS4PIGLET000.pkg
 #   make -C ps4 clean
 #
 # Needs: clang + ld.lld (LLVM), the OpenOrbis PS4 toolchain (OO_PS4_TOOLCHAIN),
@@ -56,24 +57,35 @@ endif
 # described as PS4GL_GNM's cube sample, which ran on hardware as a game:
 # PAID 0x3800000000000011, ATTRIBUTE 0x800000, SYSTEM_VER 0 (the authinfo
 # stays ours: the gd build d6897a86 started with it on hardware).
-GNM ?= 0
+# The main build since it ran on hardware (REVC00004, build 0de2adfa): it is now
+# reVC, REVC00001. The Vulkan test and GAME_CATEGORY=1 are Piglet-era builds.
+ifneq ($(VULKAN_SDK)$(filter 1,$(GAME_CATEGORY)),)
+  GNM ?= 0
+else
+  GNM ?= 1
+endif
 ifeq ($(GNM),1)
   ifneq ($(VULKAN_SDK),)
     $(error GNM=1 and VULKAN_SDK don't go together)
   endif
   VARIANT := $(VARIANT)-gnm
   SFO_CATEGORY := gd
-  TITLE := reVC (GNM)
-  TITLE_ID := REVC00004
-  CONTENT_ID := IV0000-REVC00004_00-REVCPS4GNM000000
+  TITLE := reVC
+  TITLE_ID := REVC00001
+  CONTENT_ID := IV0000-REVC00001_00-REVCPS4000000000
   # GNM_AUTH=default: the eboot signed as PS4GL_GNM's cube sample is (create-fself's
-  # default authinfo, only the PAID), installed beside REVC00004 as REVC00005
+  # default authinfo, only the PAID), installed beside REVC00001 as REVC00005
   ifeq ($(GNM_AUTH),default)
     VARIANT := $(VARIANT)-defauth
     TITLE := reVC (GNM, default auth)
     TITLE_ID := REVC00005
     CONTENT_ID := IV0000-REVC00005_00-REVCPS4GNMAUTH00
   endif
+else ifeq ($(VULKAN_SDK)$(filter 1,$(GAME_CATEGORY)),)
+  # GNM=0: the Piglet application, beside the main build
+  TITLE := reVC (Piglet)
+  TITLE_ID := REVC00003
+  CONTENT_ID := IV0000-REVC00003_00-REVCPS4PIGLET000
 endif
 OBJDIR    := $(CURDIR)/build/$(VARIANT)/obj
 STAGE     := $(CURDIR)/build/$(VARIANT)/pkg
